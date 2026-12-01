@@ -1,0 +1,21 @@
+# [t_c2d332c6] finstmt 孤兒鍵 T+1 哨兵（P259 甲案，Sunny 2026-12-01 裁「先装警報」）：
+# finstmtaccount 有明細 ∧ finstatements 無父列（鍵=year,quarter,symbol，不含 exchange）
+# ＝孤兒鍵；與基線冊（首跑 14,891 鍵，sha 0fb7055c1658df66b3845577ddee32dd918f2d477186a2993726ccb8cb4522ac
+# 釘回帖 t_c2d332c6）比對，只報基線外新增。紅件＝板面回帖＋Telegram 雙出口；零寫庫
+# （read_only_gate 三值自證 fail-closed）。形制＝B1a hosted-exec 外殼先例
+# （finstmt_unaudited_watch.sh 樣板：裸命令全進 .deploy/finstmt_orphan_watch.sh）。
+# 節拍 05:00 CST：selfprobe 04:30 之後（卡面釘）、logrotate 03:40／unaudited 05:10 錯開。
+# 事件B（12-06 改道窗）紅欄：禁碰其範圍；換班後判項由 dev-pm 評估改接新管線鏡像面（另卡）。
+# 登記＝KB concepts/哨兵登記冊.md「孤兒鍵 T+1 哨」條目（五欄齊）。回退＝crontab 注銷＋本檔除名。
+id = "finstmt_orphan_watch.daily"
+owner = "dev-ops"
+kind = "exec"
+entry = "TZ=Asia/Taipei /home/sunnylin/workspaces/fund13/.deploy/finstmt_orphan_watch.sh >> /home/sunnylin/workspaces/fund13/.deploy/logs/cron_finstmt_orphan_watch.log 2>&1"
+legacy_ref = "fund13-sched-run finstmt_orphan_watch.daily"
+trigger = { type = "cron", expr = "0 5 * * *", tz = "Asia/Taipei" }
+timeout_sec = 900
+retry = { max = 1 }
+alert = { channel = "log", dedupe_hours = 6 }
+heartbeat = { max_silence_hours = 26 }
+safety = { writes_db = false, idempotent = true }
+enabled = true
