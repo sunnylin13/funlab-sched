@@ -25,6 +25,7 @@ B1a 接線（卡 t_786e5277，欠債清單 #5624/#5645）：
 from __future__ import annotations
 
 import argparse
+import logging
 import os
 import subprocess
 import sys
@@ -41,6 +42,8 @@ DEFAULT_ALERT_EVENTS = frozenset({'failed', 'timeout'})
 DEFAULT_RETRY_ON = frozenset({'exit_nonzero'})
 # 宣告檔目錄（PM 逕裁項：funlab-sched 倉內 schedule/tasks.d/）
 DEFAULT_DECL_DIR = Path(__file__).resolve().parents[2] / 'schedule' / 'tasks.d'
+
+mylogger = logging.getLogger(__name__)
 
 
 def _default_clock() -> datetime:
@@ -110,6 +113,16 @@ def main(argv=None, *, declarations: str | Path | None = None,
          sleeper: Callable[[float], None] = time.sleep,
          clock: Callable[[], datetime] = _default_clock,
          timeout_sec: float | None = None) -> int:
+    # [t_d6c7c507 範圍1] 卡口 scrub：crontab 13 條一律經本外殼，runner(shell=True)
+    # 子行程繼承 os.environ——外殼被繼承 FUND13_ALERT_SUPPRESS 髒 env 即整拍
+    # 靜默下游告警（fi_guards:355 精確 '1' 抑制）→ main() 首行先於宣告檔載入/
+    # DBURL 解析/任何 subprocess 清除；命中＝繼承稽核線留痕（含入口識別）。
+    # 語意同 finfetch PR#211：進程內稍後自設不受限（重放工具程序內自設合法）。
+    _inherited_suppress = os.environ.pop('FUND13_ALERT_SUPPRESS', None)
+    if _inherited_suppress is not None:
+        mylogger.warning('[t_d6c7c507] 生產入口 fund13-sched-run main() 起動檢得'
+                         '繼承 FUND13_ALERT_SUPPRESS=%r，已清除'
+                         '（繼承命中稽核線）', _inherited_suppress)
     ap = argparse.ArgumentParser(prog='fund13-sched-run')
     ap.add_argument('task_id', nargs='?')
     ap.add_argument('--manual', action='store_true',
