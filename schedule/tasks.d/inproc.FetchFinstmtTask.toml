@@ -4,6 +4,11 @@ id = "FetchFinstmt"
 owner = "dev-ops"
 kind = "inproc"
 entry = "FetchFinstmtTask"
+# [t_40c84a6d M-b S8①] 2026-12-05 改道停用（形制先例＝db.sched_run_purge.toml）：
+# 舊鏈改由 unit fund13-legacy-finstmt.service 獨立進程執行，寫面導向鏡像庫
+# fundlife_legacy_mirror（D-261129-15 甲案／Sunny 終簽 [APPROVAL] #8948＋P353 改窗）。
+# 回退＝刪本行＋重啟 fund13-web（回退包 rollback/ROLLBACK-PACKAGE.md R2）。
+enabled = false
 
 [safety]
 writes_db = true
