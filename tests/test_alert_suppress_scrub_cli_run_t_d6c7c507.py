@@ -26,10 +26,7 @@ import ast
 import logging
 import os
 import re
-import subprocess
 from pathlib import Path
-
-import pytest
 
 from funlab.sched import cli_run
 from funlab.sched.cli_run import main
