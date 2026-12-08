@@ -1,0 +1,24 @@
+# [t_66860768] host_watch.fund13_web 存活哨（宿主誤殺事故三件套之三，Sunny 批准 2026-12-08）：
+# 背景＝12-08 pkill -f "run.py" 子字串撞名誤殺 fund13-web.service，停擺 10.9h 無告警。
+# 判項＝systemctl --user is-active fund13-web.service ≠ active → 紅；ss -tln port 5000
+# 未聽 → 紅（雙判項防 unit active 但進程僵死態）。
+# 紅件 SOP＝fi_guards.send_alert 路由表雙投（指揮中心群＋Sunny DM）＋同拍
+# reset-failed/start 一次；start 後有界重查 ≤60s 仍不起→帶日誌尾 20 行二次告警後
+# 停手呈報（禁無限重拉迴圈；retry.max=1＝cli_run 下限恆 1＝平台側不重跑）。
+# 排程＝每 10 分鐘，週一至週五 06:00–22:50 拍（卡面「工作日 06:00–23:00 起算」，
+# 末拍 22:50≤23:00）。heartbeat 80h＝自然靜默窗（週五末拍→週一首拍 ≈55.2h）留餘。
+# 形制＝fi_guards.gate2_16h hosted-exec 家族逐字比照；探針零 DB（宿主面純唯讀探測）。
+# 登記＝KB concepts/哨兵登記冊.md「host_watch.fund13_web 存活哨」條（五欄齊）。
+# 回退＝crontab 該行除名＋本檔除名（探針/外殼/重放載體留檔）。
+id = "host_watch.fund13_web"
+owner = "dev-ops"
+kind = "exec"
+entry = "TZ=Asia/Taipei /home/sunnylin/workspaces/fund13/.deploy/host_watch_fund13_web.sh >> /home/sunnylin/workspaces/fund13/.deploy/logs/cron_host_watch_fund13_web.log 2>&1"
+legacy_ref = "fund13-sched-run host_watch.fund13_web"
+trigger = { type = "cron", expr = "*/10 6-22 * * 1-5", tz = "Asia/Taipei" }
+timeout_sec = 600
+retry = { max = 1 }
+alert = { channel = "log", dedupe_hours = 6 }
+heartbeat = { max_silence_hours = 80 }
+safety = { writes_db = false, idempotent = true }
+enabled = true
