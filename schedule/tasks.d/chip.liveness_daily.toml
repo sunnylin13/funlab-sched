@@ -1,0 +1,19 @@
+# [t_43e29b1d] chip.liveness_daily 存活性守衛每日拍（籌碼回補同鏈上崗，2026-12-14）。
+# 判項＝正式庫 chipfetchlog 連續 2 個交易日無新記錄 → send_alert 真投遞（受審碼＝finfun-finfetch
+#   wt/t_43e29b1d 9d6038b chip.liveness CLI；根因先例＝管線停擺 43 個月無告警，KB 調查報告 8e6c305db）。
+# 觸發源＝systemd user timer fund13-chip-liveness.timer 09:40 CST（crontab 觸發源 12-14 現查全數註解停用，
+#   本哨不走 crontab；sdklog D01「timer 觸發源原位不動＋外殼納管」形制）。
+# rc 語意：0 活著／1 停擺已告警／2 用法錯誤。unit 側 SuccessExitStatus=0 1（告警語義不標 failed）。
+# 回退＝timer disable --now＋tasks.d 本檔除名（外殼 .deploy/chip_liveness_watch.sh 留檔）。
+id = "chip.liveness_daily"
+owner = "dev-ops"
+kind = "exec"
+entry = "TZ=Asia/Taipei /home/sunnylin/workspaces/fund13/.deploy/chip_liveness_watch.sh >> /home/sunnylin/workspaces/fund13/.deploy/logs/cron_chip_liveness.log 2>&1"
+legacy_ref = "fund13-sched-run chip.liveness_daily"
+trigger = { type = "cron", expr = "40 9 * * *", tz = "Asia/Taipei" }
+timeout_sec = 600
+retry = { max = 1 }
+alert = { channel = "log", dedupe_hours = 6 }
+heartbeat = { max_silence_hours = 26 }
+safety = { writes_db = false, idempotent = true }
+enabled = true
