@@ -1,0 +1,20 @@
+# [t_0ed3eea6] finstmt_legacy_chain 心跳靜默哨排程宣告（ADR-131；DevSpec §9.5 全文逐字）。
+# 碼＝finfun-finfetch `legacy_finstmt_guard.py`（雙鏈判定，政策單一源）；
+# 外殼＝.deploy/finstmt_legacy_chain_guard.sh（hosted-exec 形制照 fi_guards 先例；
+# ARMED_FROM 暖機門由 OPS 部署時寫死於外殼＝OPS 卡 t_66c8abf2，登記冊同記）。
+# alert.channel="log" 是宣告層；真告警由 guard 內 send_alert 投遞
+# （先例同 finstmt_unaudited_watch.daily.toml）。
+# 節拍 20 9,21 * * *：對距 12h 覆蓋雙鏈靜默窗（T4=252h 日兩拍充裕）；
+# heartbeat.max_silence_hours=14 ＝節拍週期 12h＋2h 餘量（單源＝DevSpec §9.6）。
+id = "finstmt_legacy_chain.guard"
+owner = "dev-ops"
+kind = "exec"
+entry = "TZ=Asia/Taipei /home/sunnylin/workspaces/fund13/.deploy/finstmt_legacy_chain_guard.sh >> /home/sunnylin/workspaces/fund13/.deploy/logs/cron_finstmt_legacy_chain_guard.log 2>&1"
+legacy_ref = "fund13-sched-run finstmt_legacy_chain.guard"
+trigger = { type = "cron", expr = "20 9,21 * * *", tz = "Asia/Taipei" }
+timeout_sec = 300
+retry = { max = 1 }
+alert = { channel = "log", dedupe_hours = 6 }
+heartbeat = { max_silence_hours = 14 }
+safety = { writes_db = false, idempotent = true }
+enabled = true
