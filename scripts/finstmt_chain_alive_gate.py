@@ -119,6 +119,72 @@ def default_query(lower_bound: datetime) -> list[dict]:
         eng.dispose()
 
 
+# --- v2 拍帳冊雙源取數（[t_2ea6ae79] 卡面【目標】1～2：僅取數面改錨，判定口徑不動） --
+# 正本＝artifacts/v2_daily/ledger.jsonl（systemd timer 鏈，永不落 sched_run）。
+# 本節只做「帳冊行 → policy 心跳行形」的機械轉譯：判定常數零複製
+# （四欄字面一律 import policy 公開常數）、零正式庫寫入（純讀檔）。
+LEDGER_PATH = Path.home() / 'workspaces/fund13/artifacts/v2_daily/ledger.jsonl'
+SOURCE_SCHED = 'sched_run'
+SOURCE_LEDGER = 'v2_daily_ledger'
+SOURCE_KEY = 'heartbeat_source'   # 診斷性源標（policy 不讀此欄，僅薄殼轉譯用）
+
+
+def _parse_ts(raw: str) -> datetime:
+    """帳冊 ts（UTC ISO，慣例 Z 尾）→ aware(CST)。naive 視同 UTC（帳冊寫入端
+    形制＝datetime.now(timezone.utc)；無偏移字尾亦按 UTC 機械換算，受測釘死）。"""
+    try:
+        dt = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+    except ValueError as e:
+        raise GateError(f'ledger_corrupt: ts 不可解析 {raw!r} ({e})') from e
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=ZoneInfo('UTC'))
+    return dt.astimezone(CST)
+
+
+def ledger_heartbeat_rows(path: Path, lower_bound: datetime) -> list[dict]:
+    """拍帳冊末行起逐行機械轉譯成 policy 心跳行形（卡面映射釘死）：
+
+    - 僅 status=='ok'（beat 成功態）構成心跳；gate-red／chain-red 一律不收。
+    - finished_at ← ts（UTC→aware CST）。四欄字面引用 policy 公開常數＝零複製。
+    - 時間下界過濾＝與 sched_run SELECT 下推同語意。
+    - 缺席／損壞（JSON 壞行、缺 ts/status 必填、ts 不可解析）＝GateError
+      → run_gate 轉 rc 3 fail-closed；空檔＝零心跳（合法空集，非損壞）。
+    """
+    if not path.is_file():
+        raise GateError(f'ledger_missing: {path} 不存在')
+    try:
+        lines = path.read_text(encoding='utf-8').splitlines()
+    except OSError as e:
+        raise GateError(f'ledger_corrupt: {path} 讀取失敗 {type(e).__name__}: {e}') from e
+    out: list[dict] = []
+    for back, line in enumerate(reversed(lines), start=1):   # 末行起逐行（正本形制）
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError as e:
+            raise GateError(f'ledger_corrupt: 倒數第 {back} 行 JSON 不可解析: {e}') from e
+        if not isinstance(rec, dict):
+            raise GateError(f'ledger_corrupt: 倒數第 {back} 行非 JSON object')
+        ts_raw, status = rec.get('ts'), rec.get('status')
+        if not isinstance(ts_raw, str) or not isinstance(status, str):
+            raise GateError(f'ledger_corrupt: 倒數第 {back} 行缺 ts/status 必填字串欄')
+        finished_at = _parse_ts(ts_raw)      # GateError（ledger_corrupt）直接上浮
+        if status != _policy.HEARTBEAT_STATUS:
+            continue                          # 非成功態不構成心跳（卡面 1 不收）
+        if finished_at < lower_bound:
+            continue                          # 下界過濾（同 sched_run 下推語意）
+        out.append({
+            'task_id': _policy.HEARTBEAT_TASK_ID,
+            'status': _policy.HEARTBEAT_STATUS,
+            'trigger_kind': _policy.HEARTBEAT_TRIGGER_KIND,
+            'finished_at': finished_at,
+            SOURCE_KEY: SOURCE_LEDGER,
+        })
+    out.sort(key=lambda r: r['finished_at'])
+    return out
+
+
 def _localize_rows(rows: list[dict]) -> list[dict]:
     """時間域歸一：全部轉 aware(CST) 再餵 policy（tier 邊界以 CST 日為準；
     PG timestamptz 回 UTC aware；naive 依 policy 規約視同 CST）。"""

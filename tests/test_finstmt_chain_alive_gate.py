@@ -317,6 +317,110 @@ def test_main_default_wiring_no_injection(capsys, monkeypatch):
     assert payload['window_start'] is not None
 
 
+# ============================================================================
+# [t_2ea6ae79] v2 拍帳冊雙源取數（卡面【目標】1～4；判定口徑不動＝policy 零改動）
+#
+# 期望值獨立來源：
+# - 心跳四欄字面 task_id='FetchFinstmt'／status='ok'／trigger_kind='cron'
+#   ＝卡面釘選 finstmt_wake_policy L60-62（ADR-101 §5.1）。
+# - ts→CST 換算手算：帳冊 ok 行 ts='2026-12-16T19:21:04Z'（UTC）＋8h
+#   ＝2026-12-17T03:21:04+08:00（獨立旁證＝parent t_5b4570c4 覆核實拍鏈尾秒
+#   03:21:04 CST，ledger mtime 同秒）。
+# - 三態夹具＝盤上正本 artifacts/v2_daily/ledger.jsonl 末三行形制忠實摘抄
+#   （ok／gate-red／chain-red），僅 beat 號適配測窗。
+# ============================================================================
+
+_LEDGER_OK = ('{"beat": "20261124", "diff": {"inserted": "0", "updated": "0"}, '
+              '"reason": "load rc=3 降級綠：rejected=855074 ≤ cap=900000", '
+              '"run_id": "20261123T181631Z-2a5e4648", "status": "ok", '
+              '"steps": {"load": {"rc": "3", "secs": "395", "status": "red"}, '
+              '"parent": {"rc": "0", "secs": "1", "status": "ok"}, '
+              '"run": {"rc": "0", "secs": "3477", "status": "ok"}, '
+              '"sync": {"rc": "0", "secs": "290", "status": "ok"}}, '
+              '"ts": "2026-11-24T02:00:00Z", "window": "auto"}')
+_LEDGER_GATE_RED = ('{"beat": "20261123", "diff": {"inserted": "-", "updated": "-"}, '
+                    '"reason": "超過總閘 04:25 CST＝不追寫（D5 fail-closed）", '
+                    '"run_id": "-", "status": "gate-red", '
+                    '"ts": "2026-11-23T00:19:27Z", "window": "auto"}')
+_LEDGER_CHAIN_RED = ('{"beat": "20261122", "diff": {"inserted": "-", "updated": "-"}, '
+                     '"reason": "step=load rc=1", "run_id": "20261121T181534Z-8cd6b2f7", '
+                     '"status": "chain-red", "ts": "2026-11-21T19:19:29Z", "window": "auto"}')
+
+
+def _ledger_file(tmp_path, lines):
+    p = tmp_path / 'ledger.jsonl'
+    p.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+    return p
+
+
+def test_ledger_row_translation_shape_ok_only(tmp_path):
+    """卡面 1（映射釘死）＋紅線「僅收 beat 成功態」：ok 行→policy 心跳行四欄形；
+    gate-red／chain-red 不收；ts UTC→aware CST；源標 heartbeat_source。"""
+    p = _ledger_file(tmp_path, [_LEDGER_CHAIN_RED, _LEDGER_GATE_RED, _LEDGER_OK])
+    rows = gate.ledger_heartbeat_rows(p, W - timedelta(hours=252))
+    # 只收 ok：恰一筆
+    assert len(rows) == 1
+    r = rows[0]
+    # 四欄形＝policy 心跳字面（卡面釘選 L60-62 字面值）
+    assert r['task_id'] == 'FetchFinstmt'
+    assert r['status'] == 'ok'
+    assert r['trigger_kind'] == 'cron'
+    # ts '2026-11-24T02:00:00Z'(UTC) → CST 10:00（獨立手算：UTC+8h）
+    assert r['finished_at'] == datetime(2026, 11, 24, 10, 0, tzinfo=CST)
+    assert r['finished_at'].utcoffset() == timedelta(hours=8)
+    # 卡面 3：診斷可區分源
+    assert r['heartbeat_source'] == 'v2_daily_ledger'
+
+
+def test_ledger_row_translation_lower_bound(tmp_path):
+    """卡面 1 時間下界＝與 sched_run SELECT 下推同語意：早於 lower_bound 的拍不進合併。"""
+    p = _ledger_file(tmp_path, [_LEDGER_OK])
+    lb = datetime(2026, 11, 24, 12, 0, tzinfo=CST)  # 遲於該拍（11-24 10:00 CST）
+    assert gate.ledger_heartbeat_rows(p, lb) == []
+
+
+def test_ledger_translation_beats_feed_policy_alive(tmp_path):
+    """轉譯行直接餵 policy.chain_alive_from_rows＝True（雙源餵同一判定的前提自證；
+    單拍 11-24 10:00 距 t=12:00 僅 2h ≤ T3 36h＝規則 1/3 過，獨立手算）。"""
+    p = _ledger_file(tmp_path, [_LEDGER_OK])
+    rows = gate.ledger_heartbeat_rows(p, W - timedelta(hours=252))
+    assert gate._policy.chain_alive_from_rows(rows, W, T) is True
+
+
+# --- 帳冊缺席／損壞 fail-closed（卡面 2：rc 3＋reason 診斷） ---------------------
+
+def test_ledger_missing_raises_gate_error(tmp_path):
+    with pytest.raises(gate.GateError, match='ledger_missing'):
+        gate.ledger_heartbeat_rows(tmp_path / 'nope.jsonl', W)
+
+
+def test_ledger_corrupt_json_line_raises(tmp_path):
+    p = _ledger_file(tmp_path, [_LEDGER_OK, '{not json'])
+    with pytest.raises(gate.GateError, match='ledger_corrupt'):
+        gate.ledger_heartbeat_rows(p, W - timedelta(hours=252))
+
+
+def test_ledger_missing_required_field_raises(tmp_path):
+    rec = {'beat': '20261124', 'status': 'ok'}  # 缺 ts＝無法定位拍時＝損壞
+    p = _ledger_file(tmp_path, [json.dumps(rec)])
+    with pytest.raises(gate.GateError, match='ledger_corrupt'):
+        gate.ledger_heartbeat_rows(p, W - timedelta(hours=252))
+
+
+def test_ledger_unparseable_ts_raises(tmp_path):
+    rec = {'beat': '20261124', 'status': 'ok', 'ts': 'not-a-time'}
+    p = _ledger_file(tmp_path, [json.dumps(rec)])
+    with pytest.raises(gate.GateError, match='ledger_corrupt'):
+        gate.ledger_heartbeat_rows(p, W - timedelta(hours=252))
+
+
+def test_ledger_empty_file_is_zero_beats_not_corrupt(tmp_path):
+    """空帳冊（鏈尚未跑首拍）＝零心跳非損壞：缺席＝rc3，空＝正常空集。"""
+    p = _ledger_file(tmp_path, [])
+    p.write_text('', encoding='utf-8')
+    assert gate.ledger_heartbeat_rows(p, W - timedelta(hours=252)) == []
+
+
 def test_main_guard_system_exit_code(capsys, monkeypatch):
     """`python scripts/...py` 直跑路徑：__main__ 護欄把 rc 轉成 SystemExit。
 
