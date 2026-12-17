@@ -108,15 +108,20 @@ def fetch_rows(engine, lower_bound: datetime) -> list[dict]:
 
 
 def default_query(lower_bound: datetime) -> list[dict]:
-    """正式庫唯讀預設取數路徑：唯一源連線＋engine readonly 雙保險；
-    engine 用完即 dispose，全程零寫入、零投遞。"""
+    """雙源取數（[t_2ea6ae79] 卡面【目標】1）：①sched_run 舊鏈心跳——現行
+    SELECT 契約逐字不動（fetch_rows）；②v2 拍帳冊轉譯行（ledger_heartbeat_rows，
+    缺席／損壞 GateError fail-closed）。兩源行同餵 policy.chain_alive_from_rows
+    （判定口徑零變動）；行序不承載語意（policy 內部自行排序）。"""
     from sqlalchemy import create_engine
     url = resolve_production_url()   # GateError → run_gate 呼叫端轉 rc 3
     eng = create_engine(url, execution_options={'readonly': True})
     try:
-        return fetch_rows(eng, lower_bound)
+        sched_rows = [{**r, SOURCE_KEY: SOURCE_SCHED}
+                      for r in fetch_rows(eng, lower_bound)]
     finally:
         eng.dispose()
+    ledger_rows = ledger_heartbeat_rows(LEDGER_PATH, lower_bound)
+    return sched_rows + ledger_rows
 
 
 # --- v2 拍帳冊雙源取數（[t_2ea6ae79] 卡面【目標】1～2：僅取數面改錨，判定口徑不動） --
@@ -247,6 +252,8 @@ def run_gate(t: datetime, *, window_calc, query) -> tuple[int, dict]:
     lower = window_start - timedelta(hours=_policy.DEADMAN_MAX_SILENCE_HOURS)
     try:
         rows = query(lower)
+    except GateError as e:  # 帳冊缺席／缺件類：reason 逐字＝診斷（卡面 2）
+        return EXIT_FAIL, _fail(t, window_start, str(e))
     except Exception as e:  # noqa: BLE001 — 查詢例外 fail-closed（ADR §5.2 規則 4）
         return EXIT_FAIL, _fail(t, window_start, f'query_failed: {type(e).__name__}: {e}')
     if rows is None:

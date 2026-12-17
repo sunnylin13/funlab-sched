@@ -278,9 +278,10 @@ def test_fetch_rows_four_columns_time_filtered():
     eng.dispose()
 
 
-def test_default_query_pins_readonly_engine(monkeypatch):
+def test_default_query_pins_readonly_engine(monkeypatch, tmp_path):
     # 雙保險紅線釘選：engine 必須帶 execution_options(readonly=True)；
     # url 經 resolve_production_url（此測以 stub 頂替，真值不入斷言）。
+    # [t_2ea6ae79] 雙源化後帳冊釘 tmp 空檔＝舊鏈單源形制（真盤帳冊不入測，確定性）。
     import sqlalchemy
     captured = {}
 
@@ -292,15 +293,16 @@ def test_default_query_pins_readonly_engine(monkeypatch):
     monkeypatch.setattr(sqlalchemy, 'create_engine', spy)
     monkeypatch.setattr(gate, 'resolve_production_url',
                         lambda: 'postgresql://stub-url/db')
+    monkeypatch.setattr(gate, 'LEDGER_PATH', _ledger_file(tmp_path, []))
     rows = gate.default_query('2026-11-15 00:00:00')
     assert captured['execution_options'] == {'readonly': True}
     assert captured['url'] == 'postgresql://stub-url/db'
     assert rows == []
 
 
-def test_main_default_wiring_no_injection(capsys, monkeypatch):
+def test_main_default_wiring_no_injection(capsys, monkeypatch, tmp_path):
     """main 預設接線（window_calc＝真 fin_cale＋query＝default_query）全鏈路，
-    engine 以 sqlite 鏡像頂替＝零正式庫連線。空表→rc 2（鏈不明，非崩潰）。"""
+    engine 以 sqlite 鏡像頂替＝零正式庫連線。空表＋空帳冊→rc 2（鏈不明，非崩潰）。"""
     import sqlalchemy
 
     def spy(url, **kw):
@@ -310,11 +312,13 @@ def test_main_default_wiring_no_injection(capsys, monkeypatch):
     monkeypatch.setattr(sqlalchemy, 'create_engine', spy)
     monkeypatch.setattr(gate, 'resolve_production_url',
                         lambda: 'postgresql://stub-url/db')
+    monkeypatch.setattr(gate, 'LEDGER_PATH', _ledger_file(tmp_path, []))
     rc = gate.main([])
     payload = json.loads(capsys.readouterr().out)
     assert rc == 2
     assert payload['alive'] is False
     assert payload['window_start'] is not None
+    assert payload['reason'] == 'no_heartbeat_in_window'
 
 
 # ============================================================================
@@ -421,28 +425,97 @@ def test_ledger_empty_file_is_zero_beats_not_corrupt(tmp_path):
     assert gate.ledger_heartbeat_rows(p, W - timedelta(hours=252)) == []
 
 
-def test_main_guard_system_exit_code(capsys, monkeypatch):
+# --- 雙源合併取數（卡面 1：sched_run SELECT 契約不動＋轉譯行餵同一判定） ----------
+
+def test_default_query_merges_dual_sources(tmp_path, monkeypatch):
+    """合併面釘選：舊鏈 1 拍（sqlite 鏡像）＋帳冊 1 拍（tmp 檔）→ 恰 2 行、
+    各帶源標；帳冊缺席時舊鏈單源也不放行（fail-closed 紅線 2 在 merge 面現形）。"""
+    import sqlalchemy
+    eng, _ = _sqlite_sched_run(rows=[('ok', 'cron', '2026-11-23 12:00:00')])
+    monkeypatch.setattr(sqlalchemy, 'create_engine', lambda url, **kw: eng)
+    monkeypatch.setattr(gate, 'resolve_production_url',
+                        lambda: 'postgresql://stub-url/db')
+    monkeypatch.setattr(gate, 'LEDGER_PATH', _ledger_file(tmp_path, [_LEDGER_OK]))
+    rows = gate.default_query(W - timedelta(hours=252))
+    assert len(rows) == 2
+    srcs = sorted(r[gate.SOURCE_KEY] for r in rows)
+    assert srcs == ['sched_run', 'v2_daily_ledger']
+    sched = [r for r in rows if r[gate.SOURCE_KEY] == 'sched_run'][0]
+    assert set(sched) == {'task_id', 'status', 'trigger_kind', 'finished_at',
+                          gate.SOURCE_KEY}          # SELECT 四欄契約不動＋源標
+
+
+def test_default_query_ledger_missing_raises_even_if_sched_alive(tmp_path, monkeypatch):
+    """帳冊缺席＝fail-closed（卡面 2）：不因 sched_run 有拍而降級放行。"""
+    import sqlalchemy
+    eng, _ = _sqlite_sched_run(rows=[('ok', 'cron', '2026-11-23 12:00:00')])
+    monkeypatch.setattr(sqlalchemy, 'create_engine', lambda url, **kw: eng)
+    monkeypatch.setattr(gate, 'resolve_production_url',
+                        lambda: 'postgresql://stub-url/db')
+    monkeypatch.setattr(gate, 'LEDGER_PATH', tmp_path / 'absent.jsonl')
+    with pytest.raises(gate.GateError, match='ledger_missing'):
+        gate.default_query(W - timedelta(hours=252))
+
+
+def test_main_v2_ledger_beat_closes_coverage_exit0(capsys, tmp_path, monkeypatch):
+    """AC-5 覆蓋閉合主測（缺陷本體紅指紋）：sched_run 零行（v2 拍永不落庫＝
+    t_5b4570c4 實拍）＋帳冊 1 筆 ok 拍 → 改錨後 rc 0。改錨前此測 rc 2＝
+    'no_heartbeat_in_window'（12-17 覆核端逐字復拍實據）。"""
+    import sqlalchemy
+    eng, _ = _sqlite_sched_run()   # 空表＝實拍態：FetchFinstmt ok cron 自 12-09 零行
+    monkeypatch.setattr(sqlalchemy, 'create_engine', lambda url, **kw: eng)
+    monkeypatch.setattr(gate, 'resolve_production_url',
+                        lambda: 'postgresql://stub-url/db')
+    monkeypatch.setattr(gate, 'LEDGER_PATH', _ledger_file(tmp_path, [_LEDGER_OK]))
+    rc = gate.main(['--t', '2026-11-24T12:00:00+08:00'], window_calc=lambda t: W)
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert payload['alive'] is True
+    assert payload['reason'] == 'chain_alive'
+    assert payload['beats_in_window'] == 1
+    assert payload['last_beat'] == '2026-11-24T10:00:00+08:00'
+
+
+def test_run_gate_ledger_gate_error_maps_reason(tmp_path):
+    """run_gate 主 seam：帳冊類 GateError → rc 3 且 reason 逐字＝診斷
+    （不套 query_failed 前綴；rc 3 fail-closed 語意與紅線 2 逐字對齊）。"""
+    def boom(lb):
+        raise gate.GateError('ledger_missing: /x/ledger.jsonl 不存在')
+    rc, payload = gate.run_gate(T, window_calc=lambda t: W, query=boom)
+    assert rc == 3
+    assert payload['alive'] is None
+    assert payload['reason'] == 'ledger_missing: /x/ledger.jsonl 不存在'
+
+
+def test_main_guard_system_exit_code(capsys, monkeypatch, tmp_path):
     """`python scripts/...py` 直跑路徑：__main__ 護欄把 rc 轉成 SystemExit。
 
     REV 修正（Round 1 F1）：釘死 sys.argv＝僅腳本名，argparse 不得吞 pytest argv
     （舊版 argv=None 走 argparse SystemExit(2) 假綠，護欄未被執行）。
     空鏡像表＋真日曆 → 鏈不明，斷言收緊為恰 2（不再放寬 0/2 併容）。
+    [t_2ea6ae79] 雙源化：runpy 新模組在 import 期算 LEDGER_PATH/DEPLOY_DIR，
+    故以 Path.home→tmp 鏡像整棵部署樹（.deploy stub＋空帳冊）＝直跑路徑確定性。
     """
     import runpy
 
     import sqlalchemy
 
     monkeypatch.setattr(sys, 'argv', ['finstmt_chain_alive_gate.py'])
+    monkeypatch.setattr(Path, 'home', classmethod(lambda cls: tmp_path))
+    deploy = tmp_path / 'workspaces/fund13/.deploy'
+    deploy.mkdir(parents=True)
+    (deploy / 'resolve_dburl.py').write_text(_STUB_DBURL, encoding='utf-8')
+    ledger_dir = tmp_path / 'workspaces/fund13/artifacts/v2_daily'
+    ledger_dir.mkdir(parents=True)
+    (ledger_dir / 'ledger.jsonl').write_text('', encoding='utf-8')
 
     def spy(url, **kw):
         eng, _ = _sqlite_sched_run()
         return eng
     monkeypatch.setattr(sqlalchemy, 'create_engine', spy)
-    monkeypatch.setattr(gate, 'resolve_production_url',
-                        lambda: 'postgresql://stub-url/db')
     with pytest.raises(SystemExit) as e:
         runpy.run_path(str(SCRIPT), run_name='__main__')
-    assert e.value.code == 2   # 空鏡像表＝鏈不明（runpy 新模組自行走 default_query→spy）
+    assert e.value.code == 2   # 空鏡像表＋空帳冊＝鏈不明（runpy 新模組自行走 default_query→spy）
     payload = json.loads(capsys.readouterr().out.strip())
     assert payload['alive'] is False
     assert payload['reason'] == 'no_heartbeat_in_window'
