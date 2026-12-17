@@ -4,6 +4,9 @@
 - 判定語意全部在 finfun-finfetch `finstmt_wake_policy.chain_alive_from_rows`
   （單一定義源；本檔只 import，禁複製規則/門檻——口徑漂移＝AC-5 作廢）。
 - reason／輔助欄＝診斷性轉譯（僅用 policy 公開 helpers 分類），不承載判定位。
+- [t_2ea6ae79] 取數面雙源（判定口徑不動）：①sched_run 舊鏈心跳（SELECT 契約
+  逐字不動）＋②v2 拍帳冊 `artifacts/v2_daily/ledger.jsonl` 機械轉譯行（僅收
+  status=='ok'；缺席／損壞＝fail-closed rc 3）；轉譯行餵同一 chain_alive_from_rows。
 
 輸出契約：stdout 恰一行 JSON {alive, last_beat, window_start, t, reason, 輔助欄}；
 退出碼 0=鏈存活／2=鏈不明（拒判收斂）／3=查詢失敗或缺件（fail-closed）。
@@ -207,17 +210,19 @@ def judge(rows: list[dict], window_start: datetime, t: datetime) -> dict:
     """alive 判定＝轉呼 policy.chain_alive_from_rows（零複製）；reason＝診斷分類。"""
     loc = _localize_rows(rows)
     alive = _policy.chain_alive_from_rows(loc, window_start, t)
-    beats = sorted(
-        r['finished_at'] for r in loc
+    # (時間, 源標) 對：源標缺省＝'sched_run'（歷史單源契約，形制不動＝卡面 4）
+    beat_pairs = sorted(
+        (r['finished_at'], str(r.get(SOURCE_KEY) or SOURCE_SCHED)) for r in loc
         if _policy.heartbeat_row_ok(r) and r.get('finished_at') is not None
         and r['finished_at'] <= t)
-    in_win = [h for h in beats if h >= window_start]
+    beats = [d for d, _ in beat_pairs]
+    in_win = [p for p in beat_pairs if p[0] >= window_start]
     last_beat = beats[-1] if beats else None
     if alive:
         reason = 'chain_alive'
     elif not in_win:
         reason = 'no_heartbeat_in_window'
-    elif (t - in_win[-1]) > timedelta(
+    elif (t - in_win[-1][0]) > timedelta(
             hours=_policy.max_silence_hours_for(t.astimezone(CST).date())):
         reason = 'last_beat_stale'
     else:
@@ -232,6 +237,8 @@ def judge(rows: list[dict], window_start: datetime, t: datetime) -> dict:
         'tier_t': _policy.tier_of(t.astimezone(CST).date()),
         'max_silence_hours': _policy.max_silence_hours_for(t.astimezone(CST).date()),
         'beats_in_window': len(in_win),
+        # 卡面 3：窗內末拍（無窗內拍則全体末拍）之心跳源；零心跳＝None
+        'heartbeat_source': ((in_win or beat_pairs)[-1][1] if beat_pairs else None),
     }
 
 

@@ -487,6 +487,37 @@ def test_run_gate_ledger_gate_error_maps_reason(tmp_path):
     assert payload['reason'] == 'ledger_missing: /x/ledger.jsonl 不存在'
 
 
+# --- 診斷欄 heartbeat_source（卡面 3：區分心跳源；輔助欄不承載判定位） -----------
+
+def test_heartbeat_source_legacy_untagged_rows_is_sched(capsys, tmp_path, monkeypatch):
+    """舊鏈單源形制不動：未帶源標的注入行（歷史 sched_run 契約）→ 'sched_run'。"""
+    rows = [_beat(datetime(2026, 11, 24, 6, 0, tzinfo=CST)),
+            _beat(datetime(2026, 11, 23, 12, 0, tzinfo=CST))]
+    rc = gate.main(['--t', '2026-11-24T12:00:00+08:00'],
+                   query=lambda lb: rows, window_calc=lambda t: W)
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 0
+    assert payload['heartbeat_source'] == 'sched_run'
+
+
+def test_heartbeat_source_dual_last_beat_wins(tmp_path):
+    """雙源合併：窗內末拍源＝報源依據（帳冊拍 11-24 10:00 晚於 sched 拍 11-23 12:00
+    → 'v2_daily_ledger'）；獨立手算：兩拍間隔 22h ≤ 36h（規則 2 過）、末拍距 t 2h。"""
+    ledger = gate.ledger_heartbeat_rows(_ledger_file(tmp_path, [_LEDGER_OK]),
+                                        W - timedelta(hours=252))
+    rows = [_beat(datetime(2026, 11, 23, 12, 0, tzinfo=CST))] + ledger
+    payload = gate.judge(rows, W, T)
+    assert payload['alive'] is True
+    assert payload['heartbeat_source'] == 'v2_daily_ledger'
+    assert payload['last_beat'] == '2026-11-24T10:00:00+08:00'
+
+
+def test_heartbeat_source_no_beats_is_none():
+    rc, payload = _run(rows=[])
+    assert rc == 2
+    assert payload['heartbeat_source'] is None
+
+
 def test_main_guard_system_exit_code(capsys, monkeypatch, tmp_path):
     """`python scripts/...py` 直跑路徑：__main__ 護欄把 rc 轉成 SystemExit。
 
