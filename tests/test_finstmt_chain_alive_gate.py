@@ -440,7 +440,7 @@ def test_default_query_merges_dual_sources(tmp_path, monkeypatch):
     assert len(rows) == 2
     srcs = sorted(r[gate.SOURCE_KEY] for r in rows)
     assert srcs == ['sched_run', 'v2_daily_ledger']
-    sched = [r for r in rows if r[gate.SOURCE_KEY] == 'sched_run'][0]
+    sched = next(r for r in rows if r[gate.SOURCE_KEY] == 'sched_run')
     assert set(sched) == {'task_id', 'status', 'trigger_kind', 'finished_at',
                           gate.SOURCE_KEY}          # SELECT 四欄契約不動＋源標
 

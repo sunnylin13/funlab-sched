@@ -141,7 +141,7 @@ def _parse_ts(raw: str) -> datetime:
     """帳冊 ts（UTC ISO，慣例 Z 尾）→ aware(CST)。naive 視同 UTC（帳冊寫入端
     形制＝datetime.now(timezone.utc)；無偏移字尾亦按 UTC 機械換算，受測釘死）。"""
     try:
-        dt = datetime.fromisoformat(raw.replace('Z', '+00:00'))
+        dt = datetime.fromisoformat(raw)   # py3.12：Z 尾原生可解析（倉 requires-python>=3.12）
     except ValueError as e:
         raise GateError(f'ledger_corrupt: ts 不可解析 {raw!r} ({e})') from e
     if dt.tzinfo is None:
