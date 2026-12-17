@@ -546,6 +546,22 @@ def test_heartbeat_source_no_beats_is_none():
     assert payload['heartbeat_source'] is None
 
 
+def test_heartbeat_source_stale_out_of_window_beat_reported(tmp_path):
+    """報源鍵敵對樣板（排序鍵判別力）：唯一心跳＝窗內無、全体有（帳冊拍 11-10
+    早於窗起 11-17）→ reason 'no_heartbeat_in_window' 且 heartbeat_source 仍報
+    該拍源 'v2_daily_ledger'。若實作只從窗內拍取源（漏全体 fallback），此測必紅。
+    独立手算：11-10 拍距 t 338h ≤ 252h？否——但規則 3 僅判窗內拍，窗內無拍即
+    reason=no_heartbeat_in_window，與源報欄互不干擾（卡面 3 輔助欄定位）。"""
+    rec = {'beat': '20261110', 'status': 'ok', 'ts': '2026-11-10T02:00:00Z'}
+    ledger = gate.ledger_heartbeat_rows(_ledger_file(tmp_path, [json.dumps(rec)]),
+                                        W - timedelta(hours=252))
+    assert len(ledger) == 1   # 11-10 10:00 CST ≥ 下界 11-06 12:00（252h 回看）→ 取數面在列
+    payload = gate.judge(ledger, W, T)
+    assert payload['alive'] is False
+    assert payload['reason'] == 'no_heartbeat_in_window'
+    assert payload['heartbeat_source'] == 'v2_daily_ledger'
+
+
 def test_main_guard_system_exit_code(capsys, monkeypatch, tmp_path):
     """`python scripts/...py` 直跑路徑：__main__ 護欄把 rc 轉成 SystemExit。
 
