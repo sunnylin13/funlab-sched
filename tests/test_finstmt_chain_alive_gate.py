@@ -425,6 +425,34 @@ def test_ledger_empty_file_is_zero_beats_not_corrupt(tmp_path):
     assert gate.ledger_heartbeat_rows(p, W - timedelta(hours=252)) == []
 
 
+def test_ledger_naive_ts_treated_as_utc(tmp_path):
+    """映射釘選（_parse_ts 規約）：無偏移字尾 ts 視同 UTC 機械換算
+    （'2026-11-24T02:00:00' → CST 10:00，獨立手算 UTC+8h）。"""
+    rec = {'beat': '20261124', 'status': 'ok', 'ts': '2026-11-24T02:00:00'}
+    p = _ledger_file(tmp_path, [json.dumps(rec)])
+    rows = gate.ledger_heartbeat_rows(p, W - timedelta(hours=252))
+    assert rows[0]['finished_at'] == datetime(2026, 11, 24, 10, 0, tzinfo=CST)
+
+
+def test_ledger_unreadable_raises_corrupt(tmp_path, monkeypatch):
+    """read_text OSError（權限／IO 類）＝ledger_corrupt fail-closed
+    （協作者邊界觸發：真檔在、讀取炸＝走降級防護路徑非測架炸點）。"""
+    p = _ledger_file(tmp_path, [_LEDGER_OK])
+
+    def boom(*a, **k):
+        raise OSError('EIO fake disk fault')
+    monkeypatch.setattr(type(p), 'read_text', boom)
+    with pytest.raises(gate.GateError, match='ledger_corrupt.*讀取失敗'):
+        gate.ledger_heartbeat_rows(p, W - timedelta(hours=252))
+
+
+def test_ledger_non_object_line_raises_corrupt(tmp_path):
+    """JSON 可解析但非 object（陣列行）＝ledger_corrupt（轉譯无从取 ts/status）。"""
+    p = _ledger_file(tmp_path, ['[1, 2]'])
+    with pytest.raises(gate.GateError, match='ledger_corrupt.*非 JSON object'):
+        gate.ledger_heartbeat_rows(p, W - timedelta(hours=252))
+
+
 # --- 雙源合併取數（卡面 1：sched_run SELECT 契約不動＋轉譯行餵同一判定） ----------
 
 def test_default_query_merges_dual_sources(tmp_path, monkeypatch):
