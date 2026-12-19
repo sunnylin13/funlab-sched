@@ -34,6 +34,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+from funlab.sched import convergence
 from funlab.sched.manifest import TaskSpec, load_dir
 from funlab.sched.runrec import RunRecord, RunRecorder
 
@@ -165,6 +166,14 @@ def main(argv=None, *, declarations: str | Path | None = None,
     if spec is None:
         print(f'[sched-run] 未登記任務: {args.task_id}', file=sys.stderr)
         return 2
+    # [t_850bddd3 裁定5] enabled=false 狀態疊加：已收斂任務於執行入口跳過
+    # （嚴禁回寫宣告檔/git 樹；行為等價停用，重新啟用＝人工刪狀態條目）。
+    if convergence.is_converged(spec.id):
+        mylogger.info(f'[sched-run] 任務 {spec.id} 已收斂'
+                      f'（stop_when='
+                      f'{(spec.lifecycle or {}).get("stop_when")}）'
+                      f'——跳過執行（enabled=false 狀態疊加，報告 §3.3）')
+        return 0
     if spec.kind != 'exec':
         # 零搬家紅線：本外殼只代跑 exec；其餘 kind 等 B1
         print(f'[sched-run] kind={spec.kind} 不经外殼執行（B0 零搬遷）',
@@ -216,6 +225,12 @@ def main(argv=None, *, declarations: str | Path | None = None,
         finished = clock()
         if rc == 0:
             _safe_write(recorder, mk('ok', attempt, started, finished, rc))
+            # [t_850bddd3 裁定7] 僅 status=ok 完結後求值一次（cron/manual
+            # 皆爾）；failed/timeout 不到此處＝不求值。求值面全自吸，
+            # 不得翻轉任務終態（回 0 紀律）。
+            if spec.lifecycle_kind == 'converge':
+                convergence.evaluate_convergence(
+                    spec, decl_dir, alerter=alerter, logger=mylogger)
             return 0
         err = f'外殼退出碼 {rc}'
         can_retry = ((not no_retry) and attempt < max_attempts

@@ -20,6 +20,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
+from funlab.sched.convergence import load_converged_state
 from funlab.sched.manifest import TaskSpec
 from funlab.sched.runrec import RunRecord, RunRecorder, SpoolSink, SPOOL_SUBDIR, \
     default_state_dir
@@ -169,11 +170,18 @@ def _is_hosted_exec(spec: TaskSpec) -> bool:
             and (spec.trigger or {}).get('type') == 'cron')
 
 
-def _live_specs(specs: dict[str, TaskSpec], now: datetime) -> dict[str, TaskSpec]:
+def _live_specs(specs: dict[str, TaskSpec], now: datetime, *,
+                converged: dict | None = None) -> dict[str, TaskSpec]:
     out = {}
+    if converged is None:
+        # [t_850bddd3 裁定5] 收斂狀態疊加預設直讀狀態檔（全鏈生效：
+        # 任何 find_missed/find_silence/Watchdog 呼叫者都不得旁路）。
+        converged = load_converged_state()
     for sid, s in specs.items():
         if not s.enabled:
             continue
+        if sid in converged:
+            continue   # 已收斂＝enabled=false 狀態疊加（收斂後不再報 missed）
         if s.kind not in SCHED_CARRIED_KINDS and not _is_hosted_exec(s):
             continue   # F1(b)＋B1a 判式：非排程器承載＝終態不落表，不受判定
         lc = s.lifecycle or {}
@@ -188,14 +196,15 @@ def _live_specs(specs: dict[str, TaskSpec], now: datetime) -> dict[str, TaskSpec
 
 
 def find_missed(specs: dict[str, TaskSpec], store, *, now: datetime,
-                grace_sec: float = DEFAULT_GRACE_SEC) -> list[tuple[TaskSpec, datetime]]:
+                grace_sec: float = DEFAULT_GRACE_SEC,
+                converged: dict | None = None) -> list[tuple[TaskSpec, datetime]]:
     """「scheduled_at 已過（含寬限）且窗內無任何列」（裁決 #5633 口徑）。
 
     回 [(spec, 應跑時刻)]。
     """
     out = []
     horizon = now - timedelta(seconds=grace_sec)
-    for spec in _live_specs(specs, now).values():
+    for spec in _live_specs(specs, now, converged=converged).values():
         runs = expected_runs(spec, now - timedelta(days=2), now)
         due = [r for r in runs if _as_utc(r) <= _as_utc(horizon)]
         # 逐 fire 判定：每次逾期且窗內無列的應跑時刻各列一單
@@ -206,10 +215,11 @@ def find_missed(specs: dict[str, TaskSpec], store, *, now: datetime,
 
 
 def find_silence(specs: dict[str, TaskSpec], store, *,
-                 now: datetime) -> list[TaskSpec]:
+                 now: datetime,
+                 converged: dict | None = None) -> list[TaskSpec]:
     """heartbeat.max_silence_hours 逾期無成功紀錄 → dead-man 靜默清單。"""
     out = []
-    for spec in _live_specs(specs, now).values():
+    for spec in _live_specs(specs, now, converged=converged).values():
         limit_h = spec.max_silence_hours
         if limit_h is None:
             continue
@@ -266,8 +276,11 @@ class Watchdog:
                 self._last_heartbeat = now
             specs = self.specs_provider()
             store = self._store()
+            # 收斂名冊一輪一讀＝本拍一致快照（missed＋dead-man 同快照判定）
+            converged = load_converged_state()
             for spec, expected in find_missed(specs, store, now=now,
-                                              grace_sec=self.grace_sec):
+                                              grace_sec=self.grace_sec,
+                                              converged=converged):
                 self.recorder.write(RunRecord(
                     task_id=spec.id, status='missed', trigger_kind='cron',
                     scheduled_at=expected, finished_at=now,
@@ -275,7 +288,8 @@ class Watchdog:
                 self._alert(spec.id, 'missed',
                             f'{spec.id} 漏跑：應跑 {expected.isoformat()}（tz 依宣告）無紀錄。'
                             f'owner={spec.owner} legacy_ref={spec.legacy_ref}')
-            for spec in find_silence(specs, store, now=now):
+            for spec in find_silence(specs, store, now=now,
+                                     converged=converged):
                 self._alert(spec.id, 'silence',
                             f'{spec.id} 超過 heartbeat.max_silence_hours='
                             f'{spec.max_silence_hours} 無成功紀錄。owner={spec.owner}')
