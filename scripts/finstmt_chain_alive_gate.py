@@ -4,6 +4,9 @@
 - 判定語意全部在 finfun-finfetch `finstmt_wake_policy.chain_alive_from_rows`
   （單一定義源；本檔只 import，禁複製規則/門檻——口徑漂移＝AC-5 作廢）。
 - reason／輔助欄＝診斷性轉譯（僅用 policy 公開 helpers 分類），不承載判定位。
+- [t_2ea6ae79] 取數面雙源（判定口徑不動）：①sched_run 舊鏈心跳（SELECT 契約
+  逐字不動）＋②v2 拍帳冊 `artifacts/v2_daily/ledger.jsonl` 機械轉譯行（僅收
+  status=='ok'；缺席／損壞＝fail-closed rc 3）；轉譯行餵同一 chain_alive_from_rows。
 
 輸出契約：stdout 恰一行 JSON {alive, last_beat, window_start, t, reason, 輔助欄}；
 退出碼 0=鏈存活／2=鏈不明（拒判收斂）／3=查詢失敗或缺件（fail-closed）。
@@ -108,15 +111,86 @@ def fetch_rows(engine, lower_bound: datetime) -> list[dict]:
 
 
 def default_query(lower_bound: datetime) -> list[dict]:
-    """正式庫唯讀預設取數路徑：唯一源連線＋engine readonly 雙保險；
-    engine 用完即 dispose，全程零寫入、零投遞。"""
+    """雙源取數（[t_2ea6ae79] 卡面【目標】1）：①sched_run 舊鏈心跳——現行
+    SELECT 契約逐字不動（fetch_rows）；②v2 拍帳冊轉譯行（ledger_heartbeat_rows，
+    缺席／損壞 GateError fail-closed）。兩源行同餵 policy.chain_alive_from_rows
+    （判定口徑零變動）；行序不承載語意（policy 內部自行排序）。"""
     from sqlalchemy import create_engine
     url = resolve_production_url()   # GateError → run_gate 呼叫端轉 rc 3
     eng = create_engine(url, execution_options={'readonly': True})
     try:
-        return fetch_rows(eng, lower_bound)
+        sched_rows = [{**r, SOURCE_KEY: SOURCE_SCHED}
+                      for r in fetch_rows(eng, lower_bound)]
     finally:
         eng.dispose()
+    ledger_rows = ledger_heartbeat_rows(LEDGER_PATH, lower_bound)
+    return sched_rows + ledger_rows
+
+
+# --- v2 拍帳冊雙源取數（[t_2ea6ae79] 卡面【目標】1～2：僅取數面改錨，判定口徑不動） --
+# 正本＝artifacts/v2_daily/ledger.jsonl（systemd timer 鏈，永不落 sched_run）。
+# 本節只做「帳冊行 → policy 心跳行形」的機械轉譯：判定常數零複製
+# （四欄字面一律 import policy 公開常數）、零正式庫寫入（純讀檔）。
+LEDGER_PATH = Path.home() / 'workspaces/fund13/artifacts/v2_daily/ledger.jsonl'
+SOURCE_SCHED = 'sched_run'
+SOURCE_LEDGER = 'v2_daily_ledger'
+SOURCE_KEY = 'heartbeat_source'   # 診斷性源標（policy 不讀此欄，僅薄殼轉譯用）
+
+
+def _parse_ts(raw: str) -> datetime:
+    """帳冊 ts（UTC ISO，慣例 Z 尾）→ aware(CST)。naive 視同 UTC（帳冊寫入端
+    形制＝datetime.now(timezone.utc)；無偏移字尾亦按 UTC 機械換算，受測釘死）。"""
+    try:
+        dt = datetime.fromisoformat(raw)   # py3.12：Z 尾原生可解析（倉 requires-python>=3.12）
+    except ValueError as e:
+        raise GateError(f'ledger_corrupt: ts 不可解析 {raw!r} ({e})') from e
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=ZoneInfo('UTC'))
+    return dt.astimezone(CST)
+
+
+def ledger_heartbeat_rows(path: Path, lower_bound: datetime) -> list[dict]:
+    """拍帳冊末行起逐行機械轉譯成 policy 心跳行形（卡面映射釘死）：
+
+    - 僅 status=='ok'（beat 成功態）構成心跳；gate-red／chain-red 一律不收。
+    - finished_at ← ts（UTC→aware CST）。四欄字面引用 policy 公開常數＝零複製。
+    - 時間下界過濾＝與 sched_run SELECT 下推同語意。
+    - 缺席／損壞（JSON 壞行、缺 ts/status 必填、ts 不可解析）＝GateError
+      → run_gate 轉 rc 3 fail-closed；空檔＝零心跳（合法空集，非損壞）。
+    """
+    if not path.is_file():
+        raise GateError(f'ledger_missing: {path} 不存在')
+    try:
+        lines = path.read_text(encoding='utf-8').splitlines()
+    except OSError as e:
+        raise GateError(f'ledger_corrupt: {path} 讀取失敗 {type(e).__name__}: {e}') from e
+    out: list[dict] = []
+    for back, line in enumerate(reversed(lines), start=1):   # 末行起逐行（正本形制）
+        if not line.strip():
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError as e:
+            raise GateError(f'ledger_corrupt: 倒數第 {back} 行 JSON 不可解析: {e}') from e
+        if not isinstance(rec, dict):
+            raise GateError(f'ledger_corrupt: 倒數第 {back} 行非 JSON object')
+        ts_raw, status = rec.get('ts'), rec.get('status')
+        if not isinstance(ts_raw, str) or not isinstance(status, str):
+            raise GateError(f'ledger_corrupt: 倒數第 {back} 行缺 ts/status 必填字串欄')
+        finished_at = _parse_ts(ts_raw)      # GateError（ledger_corrupt）直接上浮
+        if status != _policy.HEARTBEAT_STATUS:
+            continue                          # 非成功態不構成心跳（卡面 1 不收）
+        if finished_at < lower_bound:
+            continue                          # 下界過濾（同 sched_run 下推語意）
+        out.append({
+            'task_id': _policy.HEARTBEAT_TASK_ID,
+            'status': _policy.HEARTBEAT_STATUS,
+            'trigger_kind': _policy.HEARTBEAT_TRIGGER_KIND,
+            'finished_at': finished_at,
+            SOURCE_KEY: SOURCE_LEDGER,
+        })
+    out.sort(key=lambda r: r['finished_at'])
+    return out
 
 
 def _localize_rows(rows: list[dict]) -> list[dict]:
@@ -136,17 +210,19 @@ def judge(rows: list[dict], window_start: datetime, t: datetime) -> dict:
     """alive 判定＝轉呼 policy.chain_alive_from_rows（零複製）；reason＝診斷分類。"""
     loc = _localize_rows(rows)
     alive = _policy.chain_alive_from_rows(loc, window_start, t)
-    beats = sorted(
-        r['finished_at'] for r in loc
+    # (時間, 源標) 對：源標缺省＝'sched_run'（歷史單源契約，形制不動＝卡面 4）
+    beat_pairs = sorted(
+        (r['finished_at'], str(r.get(SOURCE_KEY) or SOURCE_SCHED)) for r in loc
         if _policy.heartbeat_row_ok(r) and r.get('finished_at') is not None
         and r['finished_at'] <= t)
-    in_win = [h for h in beats if h >= window_start]
+    beats = [d for d, _ in beat_pairs]
+    in_win = [p for p in beat_pairs if p[0] >= window_start]
     last_beat = beats[-1] if beats else None
     if alive:
         reason = 'chain_alive'
     elif not in_win:
         reason = 'no_heartbeat_in_window'
-    elif (t - in_win[-1]) > timedelta(
+    elif (t - in_win[-1][0]) > timedelta(
             hours=_policy.max_silence_hours_for(t.astimezone(CST).date())):
         reason = 'last_beat_stale'
     else:
@@ -161,6 +237,8 @@ def judge(rows: list[dict], window_start: datetime, t: datetime) -> dict:
         'tier_t': _policy.tier_of(t.astimezone(CST).date()),
         'max_silence_hours': _policy.max_silence_hours_for(t.astimezone(CST).date()),
         'beats_in_window': len(in_win),
+        # 卡面 3：窗內末拍（無窗內拍則全体末拍）之心跳源；零心跳＝None
+        'heartbeat_source': ((in_win or beat_pairs)[-1][1] if beat_pairs else None),
     }
 
 
@@ -181,6 +259,8 @@ def run_gate(t: datetime, *, window_calc, query) -> tuple[int, dict]:
     lower = window_start - timedelta(hours=_policy.DEADMAN_MAX_SILENCE_HOURS)
     try:
         rows = query(lower)
+    except GateError as e:  # 帳冊缺席／缺件類：reason 逐字＝診斷（卡面 2）
+        return EXIT_FAIL, _fail(t, window_start, str(e))
     except Exception as e:  # noqa: BLE001 — 查詢例外 fail-closed（ADR §5.2 規則 4）
         return EXIT_FAIL, _fail(t, window_start, f'query_failed: {type(e).__name__}: {e}')
     if rows is None:
