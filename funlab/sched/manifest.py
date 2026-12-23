@@ -23,7 +23,8 @@ VALID_TRIGGER_TYPES = {'cron', 'interval', 'date', 'plan'}
 VALID_MISFIRE_POLICIES = {'run_once', 'skip'}
 VALID_LIFECYCLE_KINDS = {'recurring', 'once', 'converge'}
 VALID_RETRY_ON = {'exit_nonzero', 'timeout', 'exception'}
-VALID_ALERT_ON = {'failed', 'missed', 'timeout', 'retry_exhausted', 'silence'}
+VALID_ALERT_ON = {'failed', 'missed', 'timeout', 'retry_exhausted', 'silence',
+                  'skip'}
 VALID_WITHIN = {'same_day'}
 VALID_ON_FAIL = {'skip_and_alert'}
 

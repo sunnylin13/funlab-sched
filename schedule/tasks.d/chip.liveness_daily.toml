@@ -1,6 +1,10 @@
 # [t_43e29b1d] chip.liveness_daily 存活性守衛每日拍（籌碼回補同鏈上崗，2026-12-14）。
-# 判項＝正式庫 chipfetchlog 連續 2 個交易日無新記錄 → send_alert 真投遞（受審碼＝finfun-finfetch
-#   wt/t_43e29b1d 9d6038b chip.liveness CLI；根因先例＝管線停擺 43 個月無告警，KB 調查報告 8e6c305db）。
+# 判項（t_a22f7213 誤報根治改寫，2026-12-17）＝資料面實拍：四資料表
+#   （instflow／margintrade／seclend／shortsale）批鍵滯後 ≥2 交易日 ∨ 最新批列數
+#   < 前 5 批中位數×0.6 → send_alert 雙投。探針＝.deploy/chip_liveness_probe.py
+#   （ops 自有件，read_only_gate fail-closed 零寫入）。舊判項（chipfetchlog
+#   max(last_try_ts)＋受審 worktree 模組）隨 wt/t_43e29b1d 清理死鏈 3 日，
+#   silence 誤報判例與根因見卡 t_a22f7213＋KB 哨兵登記冊該條勘誤段。
 # 觸發源＝systemd user timer fund13-chip-liveness.timer 09:40 CST（crontab 觸發源 12-14 現查全數註解停用，
 #   本哨不走 crontab；sdklog D01「timer 觸發源原位不動＋外殼納管」形制）。
 # rc 語意：0 活著／1 停擺已告警／2 用法錯誤。unit 側 SuccessExitStatus=0 1（告警語義不標 failed）。

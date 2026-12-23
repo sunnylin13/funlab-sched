@@ -1,10 +1,23 @@
-# 初始盤點快照：由 scripts/gen_declarations.py 產生（卡 t_bdf4eb9c）。
-# TODO owner 複核 safety／trigger／heartbeat（產生器採最保守預設）。
+# 層 C registry 宣告（卡 t_550d8e68；報告 §3.3）。SIP 停損盯盤；排程隨 plan_schedule。
+# trigger type=plan：排程隨 plan_schedule（不改行為；宣告檔＝registry，
+# inventory 防漂移工具強制對账）。safety＝B0 保守預設（owner 可複核）。
 id = "inproc.SipWatch"
 owner = "dev-ops"
 kind = "inproc"
 entry = "SipWatch"
+enabled = true
+
+[trigger]
+type = "plan"
 
 [safety]
 writes_db = true
-idempotent = false
+idempotent = true
+
+[alert]
+channel = "log"
+on = ["failed", "missed", "timeout", "retry_exhausted", "skip"]
+dedupe_hours = 24
+
+[heartbeat]
+max_silence_hours = 26

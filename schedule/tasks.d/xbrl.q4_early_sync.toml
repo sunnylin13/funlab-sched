@@ -1,0 +1,26 @@
+# B2 遷移宣告（卡 t_550d8e68；報告 §4-B2）。XBRL 源檔庫 Q4 早收＋前二季修訂檢核（2 月 25 日）。影子期 --dry-run。切換＝去 --dry-run＋停舊 job。
+id = "xbrl.q4_early_sync"
+owner = "fund13-dev-ops"
+kind = "exec"
+entry = "/home/sunnylin/workspaces/fund13/.venv/bin/python -m finfun.finfetch.xbrl_store.xbrl_quarterly_sync --dry-run >> /home/sunnylin/workspaces/fund13/.deploy/logs/sched_shadow/xbrl_q4_early_sync.log 2>&1"
+enabled = true
+timeout_sec = 3600
+legacy_ref = "xbrl.q4_early_sync"
+hermes_job = "f2c4feafa56b"
+
+[trigger]
+type = "cron"
+expr = "25 3 25 2 *"
+tz = "Asia/Taipei"
+
+[safety]
+writes_db = true
+idempotent = true
+
+[alert]
+channel = "log"
+on = ["failed", "missed", "timeout", "retry_exhausted", "skip"]
+dedupe_hours = 24
+
+[heartbeat]
+max_silence_hours = 2400
