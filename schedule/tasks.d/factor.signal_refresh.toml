@@ -1,0 +1,25 @@
+# B2 遷移宣告（卡 t_550d8e68；報告 §4-B2）。A05 enabler（B2 depends_on 前置）：訊號刷新，crontab 行改調 fund13-sched-run（命令零變動，B1a 形制）。讓依賴目標 SignalRefresh 有 sched_run 證據，使 Top100←SignalRefresh 閘實際生效。B3 再完整化 A04→A05→Top100 鏈。
+id = "factor.signal_refresh"
+owner = "fund13-dev-ops"
+kind = "exec"
+entry = "cd /home/sunnylin/workspaces/fund13 && TZ=Asia/Taipei EXCEPTION_DETECT_ENABLED=true EXCEPTION_THESIS_CLIP_ENABLED=true KB_DIR=/home/sunnylin/kb/fund13 FUND13_CAPITAL_INCREASE_ADJ=true /home/sunnylin/workspaces/fund13/.venv/bin/python -m finfun.factor.signal.refresh_task >> /home/sunnylin/workspaces/fund13/.deploy/logs/cron_signal_refresh.log 2>&1"
+enabled = true
+timeout_sec = 1800
+legacy_ref = "factor.signal_refresh"
+
+[trigger]
+type = "cron"
+expr = "20 17 * * *"
+tz = "Asia/Taipei"
+
+[safety]
+writes_db = true
+idempotent = true
+
+[alert]
+channel = "log"
+on = ["failed", "missed", "timeout", "retry_exhausted", "skip"]
+dedupe_hours = 4
+
+[heartbeat]
+max_silence_hours = 26

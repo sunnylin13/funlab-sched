@@ -1,0 +1,26 @@
+# B2 遷移宣告（卡 t_550d8e68；報告 §4-B2）。FX-4 缺口探針（月拍）。唯讀正式庫＋同日報告覆寫（冪等）。長間隔——影子窗內無自然觸發，機制以 --manual 驗證。
+id = "fx4.gap_probe_monthly"
+owner = "fund13-dev-ops"
+kind = "exec"
+entry = "/home/sunnylin/.hermes/profiles/fund13-dev-ops/scripts/gap-probe.sh"
+enabled = true
+timeout_sec = 1800
+legacy_ref = "fx4.gap_probe_monthly"
+hermes_job = "13008d1f80bb"
+
+[trigger]
+type = "cron"
+expr = "30 9 1 * *"
+tz = "Asia/Taipei"
+
+[safety]
+writes_db = false
+idempotent = true
+
+[alert]
+channel = "log"
+on = ["failed", "missed", "timeout", "retry_exhausted", "skip"]
+dedupe_hours = 24
+
+[heartbeat]
+max_silence_hours = 768

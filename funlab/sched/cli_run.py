@@ -30,7 +30,7 @@ import os
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Callable
 
@@ -39,7 +39,7 @@ from funlab.sched.manifest import TaskSpec, load_dir
 from funlab.sched.runrec import RunRecord, RunRecorder
 
 DEFAULT_TIMEOUT_SEC = 3600.0
-DEFAULT_ALERT_EVENTS = frozenset({'failed', 'timeout'})
+DEFAULT_ALERT_EVENTS = frozenset({'failed', 'timeout', 'skip'})
 DEFAULT_RETRY_ON = frozenset({'exit_nonzero'})
 # 宣告檔目錄（PM 逕裁項：funlab-sched 倉內 schedule/tasks.d/）
 DEFAULT_DECL_DIR = Path(__file__).resolve().parents[2] / 'schedule' / 'tasks.d'
@@ -108,12 +108,102 @@ def _alerter_for_spec(spec: TaskSpec):
     return Alerter(channel=channel, dedupe_hours=dedupe)
 
 
+# ---- depends_on 閘（B2 首用落地；報告 §4-B2／§3.3）------------------------
+# 语义：執行前查依賴任務「同日 ok 紀錄」（sched_run 證據源）。全符→執行；
+# 任一未符＋on_fail=skip_and_alert→寫 skipped 終態＋skip 告警＋回 0（跳過非失敗）。
+# 紅線：證據源不可用（DBURL 缺／表缺席／查詢錯誤）＝fail-open（依賴暫不可稽
+# 不阻斷任務）＋留痕；紀律同 _safe_write（紀錄鏈故障不得影响被紀錄的任務）。
+
+def same_day_window_utc(now_utc: datetime, tz_name: str = 'Asia/Taipei'
+                        ) -> tuple[datetime, datetime]:
+    """now_utc 所屬台北日 → (日起點 UTC, 日起點+1日 UTC) 半開窗口。"""
+    from zoneinfo import ZoneInfo
+    tz = ZoneInfo(tz_name)
+    local_day = now_utc.astimezone(tz).date()
+    day_start = datetime(local_day.year, local_day.month, local_day.day,
+                         tzinfo=tz)
+    return (day_start.astimezone(timezone.utc),
+            (day_start + timedelta(days=1)).astimezone(timezone.utc))
+
+
+class SchedRunDependencyEvidence:
+    """depends_on 證據源：sched_run 唯讀查詢某 task 同日 ok 紀錄。
+
+    DB 不可用／表缺席／查詢錯誤＝fail-open（True）＋留痕。engine_factory
+    注入口（測試以 sqlite／樁模擬 DDL 落地態）。readonly 僅施加 PG 方言。
+    """
+
+    def __init__(self, url_provider: Callable[[], str | None], *,
+                 table: str = 'sched_run',
+                 engine_factory: Callable[[str], object] | None = None):
+        self._url_provider = url_provider
+        self._table = table
+        self._engine_factory = engine_factory
+        self._engine = None
+
+    def _engine_locked(self):
+        if self._engine is None:
+            url = self._url_provider()
+            if not url:
+                return None
+            if self._engine_factory is not None:
+                self._engine = self._engine_factory(url)
+            else:
+                from sqlalchemy import create_engine
+                self._engine = create_engine(url, pool_pre_ping=True,
+                                             execution_options={'readonly': True})
+        return self._engine
+
+    def has_ok_in_window(self, task_id: str, start_utc: datetime,
+                         end_utc: datetime) -> bool:
+        """task_id 在 [start_utc, end_utc) 有 status=ok 紀錄？不可稽＝fail-open。"""
+        try:
+            eng = self._engine_locked()
+            if eng is None:
+                mylogger.warning('[depends_on] DBURL 不可用——%s 依賴檢查 fail-open',
+                                 task_id)
+                return True
+            from sqlalchemy import text
+            stmt = text(f'select 1 from {self._table} where task_id=:t '
+                        f"and status='ok' and started_at>=:s "
+                        f'and started_at<:e limit 1')
+            with eng.connect() as c:
+                row = c.execute(stmt, {'t': task_id, 's': start_utc,
+                                       'e': end_utc}).first()
+            return row is not None
+        except Exception as e:  # 表缺席/連線斷＝fail-open，不阻斷任務
+            mylogger.warning('[depends_on] %s 依賴查詢失敗（%s）——fail-open',
+                             task_id, e)
+            return True
+
+
+def check_dependencies(spec: TaskSpec, evidence_fn, now_utc: datetime
+                       ) -> tuple[bool, list]:
+    """回傳 (satisfied, unmet_deps)。within 目前僅 same_day（§3.3 VALID_WITHIN）。
+
+    evidence_fn(task_id, start_utc, end_utc)→bool；全符→(True, [])；
+    任一未符→(False, [未符 task_id…])。無依賴→(True, [])。
+    """
+    if not spec.depends_on:
+        return True, []
+    day_start, day_end = same_day_window_utc(now_utc)
+    unmet = []
+    for dep in spec.depends_on:
+        dep_task = dep.get('task')
+        if not dep_task:
+            continue
+        if not evidence_fn(dep_task, day_start, day_end):
+            unmet.append(dep_task)
+    return (len(unmet) == 0), unmet
+
+
 def main(argv=None, *, declarations: str | Path | None = None,
          recorder=None, alerter=None,
          runner: Callable = subprocess.run,
          sleeper: Callable[[float], None] = time.sleep,
          clock: Callable[[], datetime] = _default_clock,
-         timeout_sec: float | None = None) -> int:
+         timeout_sec: float | None = None,
+         dependency_evidence=None) -> int:
     # [t_d6c7c507 範圍1] 卡口 scrub：crontab 13 條一律經本外殼，runner(shell=True)
     # 子行程繼承 os.environ——外殼被繼承 FUND13_ALERT_SUPPRESS 髒 env 即整拍
     # 靜默下游告警（fi_guards:355 精確 '1' 抑制）→ main() 首行先於宣告檔載入/
@@ -191,6 +281,29 @@ def main(argv=None, *, declarations: str | Path | None = None,
             alerter.send(spec.id, event, message)
         except Exception:
             pass
+
+    # depends_on 閘（B2 首用落地；報告 §4-B2／§3.3）：執行前查依賴同日 ok 紀錄。
+    # 未符＋on_fail=skip_and_alert → 寫 skipped 終態（trigger_kind=dependency）＋
+    # skip 告警＋回 0（跳過非失敗，不進執行迴圈）。證據源注入口＝dependency_evidence
+    # （預設 SchedRunDependencyEvidence 走 PG sched_run；不可稽＝fail-open）。
+    if spec.depends_on:
+        if dependency_evidence is None:
+            dependency_evidence = SchedRunDependencyEvidence(_db_url_from_env)
+        _now = clock()
+        _sat, _unmet = check_dependencies(spec,
+                                          dependency_evidence.has_ok_in_window,
+                                          _now)
+        if not _sat:
+            _unmet_s = ', '.join(_unmet)
+            _safe_write(recorder, RunRecord(
+                task_id=spec.id, status='skipped', scheduled_at=_now,
+                started_at=_now, finished_at=_now, attempt=1,
+                trigger_kind='dependency',
+                error_summary=f'dependency unmet: {_unmet_s} → skip_and_alert'))
+            _alert('skip', f'{spec.id} 依賴未符（{_unmet_s}）→ skipped。'
+                           f'owner={spec.owner}')
+            mylogger.info('[depends_on] %s 依賴未符 %s → skipped', spec.id, _unmet_s)
+            return 0
 
     trigger_kind = 'manual' if args.manual else 'cron'
     # F2（reviewer R1 必修·manager 背書）：宣告欄 timeout_sec 生效（§3.3 每任務
