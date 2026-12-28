@@ -1,0 +1,23 @@
+# 層 C registry 宣告（卡 t_550d8e68；報告 §3.3）。compinfo 名冊預讀（每日 14:00 fail-closed）；新增 entry-point，B0 後。
+# trigger type=plan：排程隨 plan_schedule（不改行為；宣告檔＝registry，
+# inventory 防漂移工具強制對账）。safety＝B0 保守預設（owner 可複核）。
+id = "inproc.PreReadCompInfoRosterTask"
+owner = "dev-ops"
+kind = "inproc"
+entry = "PreReadCompInfoRosterTask"
+enabled = true
+
+[trigger]
+type = "plan"
+
+[safety]
+writes_db = true
+idempotent = true
+
+[alert]
+channel = "log"
+on = ["failed", "missed", "timeout", "retry_exhausted", "skip"]
+dedupe_hours = 24
+
+[heartbeat]
+max_silence_hours = 26

@@ -1,14 +1,8 @@
-# walk-forward 校準季級排程宣告（佇列 P21f／裁決 D-261124-24；開發卡 t_5194a167）
-# kind=inproc 由 SchedService 執行：entry＝funlab_sched_task entry-point 名
-# （註冊於 finfun-backtest pyproject；PR 合併＋OPS 重裝後現於 Sched 頁）。
-# trigger type=plan＝排程鍵以 class plan_schedule() 為準（SCH-14 plan 贏 config；
-# 每日 04:10 台時觸發＋季對 done-marker／閉合守衛自決＝實際每季跑一次，
-# 節拍依據 SR-04 §6 Q3／ADR-050「校準每季一次」）。
-# safety：writes_db=false＝提案僅落 artifacts（report.md/proposal.yaml），
-# 對 DB 僅唯讀探針（引擎 BEGIN READ ONLY，ADR-009 D-12）；**永不寫回權重**
-# （切換現行 2026-10-v1 需另票呈 Sunny）。idempotent=true＝季對 marker 冪等。
+# 層 C registry 宣告（卡 t_550d8e68；報告 §3.3）。Walk-Forward 校準（每日 04:10＋季對 done-marker，D-261124-24；永不寫回權重）。
+# trigger type=plan：排程隨 plan_schedule（不改行為；宣告檔＝registry，
+# inventory 防漂移工具強制對账）。safety＝B0 保守預設（owner 可複核）。
 id = "inproc.WalkForwardCalibrate"
-owner = "dev-coder"
+owner = "dev-ops"
 kind = "inproc"
 entry = "WalkForwardCalibrate"
 enabled = true
@@ -17,5 +11,13 @@ enabled = true
 type = "plan"
 
 [safety]
-writes_db = false
+writes_db = true
 idempotent = true
+
+[alert]
+channel = "log"
+on = ["failed", "missed", "timeout", "retry_exhausted", "skip"]
+dedupe_hours = 24
+
+[heartbeat]
+max_silence_hours = 80

@@ -1,0 +1,26 @@
+# B2 遷移宣告（卡 t_550d8e68；報告 §4-B2）。XBRL 源檔庫季後收檔（5/8/11 月 20 日）。影子期 --dry-run（零倉寫入比對報告；flock 串行紅欄 t_c41c0cd9）。切換＝去 --dry-run＋停舊 job。
+id = "xbrl.quarterly_sync"
+owner = "fund13-dev-ops"
+kind = "exec"
+entry = "/home/sunnylin/workspaces/fund13/.venv/bin/python -m finfun.finfetch.xbrl_store.xbrl_quarterly_sync --dry-run >> /home/sunnylin/workspaces/fund13/.deploy/logs/sched_shadow/xbrl_quarterly_sync.log 2>&1"
+enabled = true
+timeout_sec = 3600
+legacy_ref = "xbrl.quarterly_sync"
+hermes_job = "4234eafc2de2"
+
+[trigger]
+type = "cron"
+expr = "20 3 20 5,8,11 *"
+tz = "Asia/Taipei"
+
+[safety]
+writes_db = true
+idempotent = true
+
+[alert]
+channel = "log"
+on = ["failed", "missed", "timeout", "retry_exhausted", "skip"]
+dedupe_hours = 24
+
+[heartbeat]
+max_silence_hours = 2400

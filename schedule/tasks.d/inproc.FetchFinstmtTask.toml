@@ -1,18 +1,23 @@
-# 初始盤點快照：由 scripts/gen_declarations.py 產生（卡 t_bdf4eb9c）。
-# TODO owner 複核 safety／trigger／heartbeat（產生器採最保守預設）。
+# 層 C registry 宣告（卡 t_550d8e68；報告 §3.3）。財報抓取——inproc 停用（config disable=true），systemd unit fund13-legacy-finstmt.service 為執行者（t_40c84a6d）；id=FetchFinstmt＋heartbeat 252h 為 ADR-101 死人開關釘值（不得改）。
+# trigger type=plan：排程隨 plan_schedule（不改行為；宣告檔＝registry，
+# inventory 防漂移工具強制對账）。safety＝B0 保守預設（owner 可複核）。
 id = "FetchFinstmt"
 owner = "dev-ops"
 kind = "inproc"
 entry = "FetchFinstmtTask"
-# [t_40c84a6d M-b S8①] 2026-12-05 改道停用（形制先例＝db.sched_run_purge.toml）：
-# 舊鏈改由 unit fund13-legacy-finstmt.service 獨立進程執行，寫面導向鏡像庫
-# fundlife_legacy_mirror（D-261129-15 甲案／Sunny 終簽 [APPROVAL] #8948＋P353 改窗）。
-# 回退＝刪本行＋重啟 fund13-web（回退包 rollback/ROLLBACK-PACKAGE.md R2）。
 enabled = false
+
+[trigger]
+type = "plan"
 
 [safety]
 writes_db = true
-idempotent = false
+idempotent = true
+
+[alert]
+channel = "log"
+on = ["failed", "missed", "timeout", "retry_exhausted", "skip"]
+dedupe_hours = 24
 
 [heartbeat]
 max_silence_hours = 252

@@ -1,8 +1,11 @@
 # 初始盤點快照：由 scripts/gen_declarations.py 產生（卡 t_bdf4eb9c）。
-# TODO owner 複核 safety／trigger／heartbeat（產生器採最保守預設）。
+# B2 處置（卡 t_550d8e68，2026-12-23）：c844f3a5cd87 已 12-21 依自身收斂 prompt
+# 自删（executions.db「job removed while running」）＝自然生命週期閉合；
+# 由 exec 宣告 data.q3_convergence_daily（lifecycle=converge）承接。故 enabled=false
+# （inventory ② 不再判 stale）；回退＝改回 true＋重掛 Hermes job。
 id = "hermes.profiles.c844f3a5cd87"
 owner = "profiles"
 kind = "hermes"
 hermes_job = "c844f3a5cd87"
-enabled = true
+enabled = false
 legacy_ref = "hermes job c844f3a5cd87"

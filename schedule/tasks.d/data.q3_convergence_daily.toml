@@ -1,0 +1,30 @@
+# B2 遷移宣告（卡 t_550d8e68；報告 §4-B2）。Q3 收斂每日檢查（c844f3a5cd87 確定性化，D-261115-3 項1）。唯讀三條件判定（scripts/q3_convergence_check.py）。lifecycle=converge：stop_when=q3.data_convergence（探針schedule/convergence/q3.data_convergence.py）。
+id = "data.q3_convergence_daily"
+owner = "fund13-dev-ops"
+kind = "exec"
+entry = "/home/sunnylin/workspaces/fund13/.venv/bin/python /home/sunnylin/workspaces/fund13/funlab-sched/scripts/q3_convergence_check.py"
+enabled = true
+timeout_sec = 600
+legacy_ref = "data.q3_convergence_daily"
+hermes_job = "c844f3a5cd87"
+
+[trigger]
+type = "cron"
+expr = "0 9 * * *"
+tz = "Asia/Taipei"
+
+[safety]
+writes_db = false
+idempotent = true
+
+[alert]
+channel = "log"
+on = ["failed", "missed", "timeout", "retry_exhausted", "skip"]
+dedupe_hours = 4
+
+[heartbeat]
+max_silence_hours = 26
+
+[lifecycle]
+kind = "converge"
+stop_when = "q3.data_convergence"

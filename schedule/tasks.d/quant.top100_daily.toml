@@ -1,0 +1,31 @@
+# B2 遷移宣告（卡 t_550d8e68；報告 §4-B2）。盤後 Top100 日摘要。唯讀正式庫＋md 覆寫（冪等）。depends_on 首用：←factor.signal_refresh same_day skip_and_alert（驗收3）。
+id = "quant.top100_daily"
+owner = "fund13-quant"
+kind = "exec"
+entry = "cd /home/sunnylin/workspaces/fund13/finfun-quantanlys && /home/sunnylin/workspaces/fund13/.venv/bin/python /home/sunnylin/.hermes/profiles/fund13-quant/scripts/top100_daily_digest.py"
+enabled = true
+timeout_sec = 900
+legacy_ref = "quant.top100_daily"
+hermes_job = "9dd715578ab7"
+
+[trigger]
+type = "cron"
+expr = "25 17 * * 1-5"
+tz = "Asia/Taipei"
+
+[safety]
+writes_db = false
+idempotent = true
+
+[alert]
+channel = "log"
+on = ["failed", "missed", "timeout", "retry_exhausted", "skip"]
+dedupe_hours = 4
+
+[heartbeat]
+max_silence_hours = 80
+
+[[depends_on]]
+task = "factor.signal_refresh"
+within = "same_day"
+on_fail = "skip_and_alert"

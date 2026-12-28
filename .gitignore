@@ -177,3 +177,6 @@ dmypy.json
 # hermes worktrees/local caches
 .worktrees/
 .wt/
+
+# B2 收斂判定執行期產件（結論 JSON 每跑重寫，不入庫）
+schedule/convergence/state/

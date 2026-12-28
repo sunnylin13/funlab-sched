@@ -1,0 +1,26 @@
+# B2 遷移宣告（卡 t_550d8e68；報告 §4-B2）。SR-06 報告推送佇列消費。影子期 --dry-run（組文字＋輸出，零 mark；舊 job 仍實 deliver＋mark，禁雙寫）。切換＝去 --dry-run＋停舊 job。
+id = "sr06.report_push"
+owner = "fund13-dev-ops"
+kind = "exec"
+entry = "FUNFIN_ENV_PATH=/home/sunnylin/workspaces/fund13/finfun/.env /home/sunnylin/workspaces/fund13/.venv/bin/python /home/sunnylin/.hermes/profiles/fund13-dev-ops/scripts/report_push.py --dry-run >> /home/sunnylin/workspaces/fund13/.deploy/logs/sched_shadow/sr06_report_push.log 2>&1"
+enabled = true
+timeout_sec = 300
+legacy_ref = "sr06.report_push"
+hermes_job = "58b49b95110e"
+
+[trigger]
+type = "cron"
+expr = "*/10 * * * *"
+tz = "Asia/Taipei"
+
+[safety]
+writes_db = true
+idempotent = true
+
+[alert]
+channel = "log"
+on = ["failed", "missed", "timeout", "retry_exhausted", "skip"]
+dedupe_hours = 2
+
+[heartbeat]
+max_silence_hours = 2
