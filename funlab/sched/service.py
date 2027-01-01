@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import logging
 import asyncio
 import threading
@@ -71,6 +72,33 @@ def plain_exception_for(task, exception) -> str:
 
 # SCH-07: 多進程 WSGI 部署器名單——每個 worker 各起一份排程器，任務會被重複執行。
 _MULTI_PROCESS_WSGI = {'gunicorn', 'uwsgi'}
+
+# SCH-101/SCH-124：有效排程設定＝套件預設 ⊕ app 覆寫（逐鍵深合併）的防線常數。
+# floor 只補缺鍵，app 明示值保留（卡 t_dd995fc8 body／R-sched.md SCH-101 建議修法）。
+_JOB_DEFAULTS_FLOOR = {'misfire_grace_time': 300, 'coalesce': True, 'max_instances': 1}
+# APScheduler 3.x BaseScheduler._configure 實際讀取的鍵（apscheduler/schedulers/base.py）。
+_SCHED_KEYS = {'timezone', 'job_defaults', 'executors', 'jobstores',
+               'jobstore_retry_interval', 'logger'}
+
+
+def _effective_scheduler_config(plugin_cfg: dict) -> dict:
+    """SCH-101/SCH-124：plugin config → configure() 用的有效排程設定。
+
+    - 白名單：只留 _SCHED_KEYS；RUN_RECORD／ALERT_CHANNEL 等 plugin 自有鍵
+      不再傳給 scheduler.configure（SCH-124）。
+    - job_defaults floor：只補缺鍵（_JOB_DEFAULTS_FLOOR），app 明示值保留。
+    - executors：丟棄 type=='processpool'（任務 func 是綁定方法，pickle 必失敗，
+      SCH-08）；無 executors 時回落 default threadpool×20。
+    - deepcopy：APScheduler _configure 會 pop('type'/'class') 改寫傳入 dict，
+      deepcopy 避免副作用污染 plugin_config（SCH-124 探針 P6b：同一 dict
+      第二次 configure 即 ValueError: Cannot create executor "default"）。
+    """
+    cfg = {k: copy.deepcopy(v) for k, v in plugin_cfg.items() if k in _SCHED_KEYS}
+    jd = {**_JOB_DEFAULTS_FLOOR, **(cfg.get('job_defaults') or {})}
+    cfg['job_defaults'] = jd
+    ex = cfg.get('executors') or {'default': {'type': 'threadpool', 'max_workers': 20}}
+    cfg['executors'] = {a: v for a, v in ex.items() if (v or {}).get('type') != 'processpool'}
+    return cfg
 
 
 def apply_plan(task_def: dict, plan: dict | None) -> dict:
