@@ -38,3 +38,122 @@ def test_effective_config_merges_app_override():
     assert cfg2['job_defaults'] == {
         'misfire_grace_time': 600, 'coalesce': True, 'max_instances': 1,
     }
+
+
+# ---- Slice B：_load_config 接線（SCH-101 驗收測試 2/3＋SCH-124）----
+import types
+
+from funlab.core.config import Config
+from funlab.sched.service import SchedService
+
+
+class _RecordingScheduler:
+    """Seam B 替身：只記錄 configure() kwargs，不建真排程器。"""
+
+    def __init__(self):
+        self.calls = []
+
+    def configure(self, **options):
+        self.calls.append(options)
+
+
+class _StubLogger:
+    """mylogger 呼叫記錄（本卡斷言只用 info/warning）。"""
+
+    def __init__(self):
+        self.messages = []
+
+    def info(self, msg='', *a, **k):
+        self.messages.append(('info', str(msg)))
+
+    def warning(self, msg='', *a, **k):
+        self.messages.append(('warning', str(msg)))
+
+
+def _svc(plugin_cfg: dict, scheduler=None):
+    """把真實 SchedService._load_config 綁到最小替身（沿 test_reload.py 形制）。"""
+    svc = types.SimpleNamespace()
+    svc._scheduler = scheduler if scheduler is not None else _RecordingScheduler()
+    svc.mylogger = _StubLogger()
+    svc.plugin_config = Config(plugin_cfg)
+    svc._load_config = types.MethodType(SchedService._load_config, svc)
+    return svc
+
+
+def test_effective_config_drops_processpool_and_warns():
+    """SCH-101 驗收 2：processpool 自 executors 丟棄並記 warning。
+
+    期望值獨立來源：R-sched.md SCH-08（任務 func 是綁定方法，processpool
+    pickle 必失敗）＋卡 body floor/丟棄條文。
+    """
+    svc = _svc({
+        'executors': {
+            'default': {'type': 'threadpool', 'max_workers': 20},
+            'processpool': {'type': 'processpool', 'max_workers': 5},   # 必丟棄
+        },
+        'job_defaults': {'coalesce': False},
+    })
+    svc._load_config()
+    assert len(svc._scheduler.calls) == 1          # init 路徑恰一次 configure
+    kwargs = svc._scheduler.calls[0]
+    assert set(kwargs['executors']) == {'default'}          # processpool 已丟棄
+    assert kwargs['executors']['default']['type'] == 'threadpool'
+    assert kwargs['job_defaults'] == {                       # floor 只補缺鍵
+        'misfire_grace_time': 300, 'coalesce': False, 'max_instances': 1}
+    warns = [m for lvl, m in svc.mylogger.messages if lvl == 'warning']
+    assert any('processpool' in m for m in warns)            # 丟棄留痕
+
+
+def test_effective_config_excludes_non_apscheduler_keys():
+    """SCH-101 驗收 3／SCH-124：plugin 自有鍵不進 scheduler.configure。
+
+    期望值獨立來源：apscheduler/schedulers/base.py BaseScheduler._configure
+    實際讀取鍵（logger/timezone/jobstore_retry_interval/job_defaults/
+    executors/jobstores）；RUN_RECORD 等鍵出處＝service.py setup_run_record/
+    _on_start/_register_hook_examples 既有消費點。
+    """
+    svc = _svc({
+        'BACKGROUND_TASK_LOADING': False,     # _load_config 仍須消費（原用途）
+        'RUN_RECORD': True,                   # plugin 自有鍵 → 白名單排除
+        'ALERT_CHANNEL': 'log',               # plugin 自有鍵 → 白名單排除
+        'HOOK_EXAMPLES': True,                # plugin 自有鍵 → 白名單排除
+        'ALLOW_MULTI_WORKER_SCHEDULER': True, # plugin 自有鍵 → 白名單排除
+        'job_defaults': {'coalesce': False},
+    })
+    svc._load_config()
+    assert svc._background_task_loading is False   # BACKGROUND_TASK_LOADING 原用途保留
+    kwargs = svc._scheduler.calls[0]
+    for leaked in ('RUN_RECORD', 'ALERT_CHANNEL', 'HOOK_EXAMPLES',
+                   'ALLOW_MULTI_WORKER_SCHEDULER', 'BACKGROUND_TASK_LOADING'):
+        assert leaked not in kwargs, f'{leaked} 不應進 scheduler.configure'
+    # APScheduler 原生鍵白名單（literals，不讀實作常數＝反 tautological）
+    assert set(kwargs) <= {'timezone', 'job_defaults', 'executors', 'jobstores',
+                           'jobstore_retry_interval', 'logger'}
+
+
+def test_load_config_logs_effective_settings():
+    """卡 body 修法條：啟動時 mylogger.info 印出有效 job_defaults/executors/timezone。"""
+    svc = _svc({
+        'BACKGROUND_TASK_LOADING': True,
+        'timezone': 'Asia/Taipei',
+        'executors': {'default': {'type': 'threadpool', 'max_workers': 20}},
+        'job_defaults': {'coalesce': True, 'max_instances': 1,
+                         'misfire_grace_time': 300},
+    })
+    svc._load_config()
+    infos = [m for lvl, m in svc.mylogger.messages if lvl == 'info']
+    assert infos, '_load_config 應記 info 日誌（有效設定以啟動日誌為準）'
+    joined = ' '.join(infos)
+    for needle in ('job_defaults', 'executors', 'timezone'):
+        assert needle in joined, f'啟動日誌缺 {needle}'
+
+
+def test_low_misfire_grace_time_warns():
+    """卡 body 修法條：misfire_grace_time < 60 時 warning（floor 只補缺鍵，
+    app 明示低值合法但須留痕）。期望值獨立來源＝卡 body「misfire_grace_time < 60」。"""
+    svc = _svc({'job_defaults': {'misfire_grace_time': 30}})
+    svc._load_config()
+    kwargs = svc._scheduler.calls[0]
+    assert kwargs['job_defaults']['misfire_grace_time'] == 30   # app 明示值保留
+    warns = [m for lvl, m in svc.mylogger.messages if lvl == 'warning']
+    assert any('misfire_grace_time' in m for m in warns)

@@ -356,9 +356,39 @@ class SchedService(ServicePlugin):
         self.app.send_user_notification(title, message, target_userid=target_userid)
 
     def _load_config(self):
+        """SCH-101/SCH-124：有效排程設定＝套件預設 ⊕ app 覆寫（逐鍵深合併）。
+
+        - BACKGROUND_TASK_LOADING 仍由 plugin config 消費（原用途不變）。
+        - 其餘鍵經 _effective_scheduler_config 白名單過濾＋floor 合併＋deepcopy，
+          再交給 scheduler.configure（非 APScheduler 鍵不再傳入，SCH-124）。
+        - SCH-101：啟動（含 reload）時 mylogger.info 印出有效 job_defaults／
+          executors／timezone（有效值以啟動日誌為準）；misfire_grace_time < 60
+          或原始設定含 processpool（必被丟棄，SCH-08）時另記 warning。
+        """
         self._background_task_loading = self.plugin_config.get('BACKGROUND_TASK_LOADING', True)
-        scheduler_config = self.plugin_config.as_dict()
-        scheduler_config.pop('BACKGROUND_TASK_LOADING', None)
+        raw_cfg = self.plugin_config.as_dict()
+        scheduler_config = _effective_scheduler_config(raw_cfg)
+
+        jd = scheduler_config['job_defaults']
+        mgt = jd.get('misfire_grace_time')
+        if isinstance(mgt, (int, float)) and mgt < 60:
+            self.mylogger.warning(
+                f"[SchedService] job_defaults.misfire_grace_time={mgt} < 60："
+                "遲到任務易被整拍丟棄；套件 floor 預設為 300，請確認是否有意"
+            )
+        raw_executors = raw_cfg.get('executors') or {}
+        dropped = sorted(a for a, v in raw_executors.items()
+                         if isinstance(v, dict) and v.get('type') == 'processpool')
+        if dropped:
+            self.mylogger.warning(
+                f"[SchedService] executors 丟棄 {dropped}：任務 func 是綁定方法"
+                "（持 scheduler 引用），processpool pickle 必失敗（SCH-08）；僅保留 threadpool"
+            )
+        self.mylogger.info(
+            f"[SchedService] 有效排程設定：job_defaults={jd}, "
+            f"executors={scheduler_config['executors']}, timezone={scheduler_config.get('timezone')}"
+        )
+
         self._scheduler.configure(**scheduler_config)
 
     def _load_tasks(self):
