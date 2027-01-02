@@ -70,14 +70,60 @@ class _StubLogger:
         self.messages.append(('warning', str(msg)))
 
 
-def _svc(plugin_cfg: dict, scheduler=None):
-    """把真實 SchedService._load_config 綁到最小替身（沿 test_reload.py 形制）。"""
+def _svc(plugin_cfg, scheduler=None):
+    """把真實 SchedService._load_config 綁到最小替身（沿 test_reload.py 形制）。
+
+    plugin_cfg 可為 dict（直接包 Config）或既有 Config（正式段 fixture 路徑）。
+    """
     svc = types.SimpleNamespace()
     svc._scheduler = scheduler if scheduler is not None else _RecordingScheduler()
     svc.mylogger = _StubLogger()
-    svc.plugin_config = Config(plugin_cfg)
+    svc.plugin_config = plugin_cfg if isinstance(plugin_cfg, Config) else Config(plugin_cfg)
     svc._load_config = types.MethodType(SchedService._load_config, svc)
     return svc
+
+
+# ---- Slice C：正式段原文 toml fixture 回歸（SCH-101 驗收測試 6）----
+
+# 逐字複製 finfun/config.toml:87-95 [SchedService]（KB probes/sch_effective_config.py L10-16，無機敏值）
+_FORMAL_SCHED_SERVICE_TOML = """\
+[SchedService]
+    BACKGROUND_TASK_LOADING=true
+    executors = {default = {type = 'threadpool', max_workers = 20}, processpool = {type='processpool', max_workers=5}}
+    job_defaults = {coalesce=false, max_instances=3}
+    timezone = 'Asia/Taipei'
+"""
+
+
+def test_formal_toml_fixture_regression(tmp_path):
+    """SCH-101 驗收 6：以正式段原文 toml 做 fixture，走生產載入鏈回歸。
+
+    路徑＝probes/sch_effective_config.py 的 effective()：app toml →
+    get_section_config(keep_section=True) → SchedService.get_config(file_name=
+    'plugin.toml')（套件預設 ⊕ app 覆寫）→ _load_config。期望值獨立來源＝卡 body
+    floor 條文＋R-sched SCH-08（processpool 丟棄）；正式段明示值（coalesce=false、
+    max_instances=3、timezone）必須保留，floor 只補缺鍵（misfire_grace_time）。
+    """
+    toml_path = tmp_path / 'formal_sched_service.toml'
+    toml_path.write_text(_FORMAL_SCHED_SERVICE_TOML, encoding='utf-8')
+    app_cfg = Config(str(toml_path))
+    ext = app_cfg.get_section_config(section='SchedService',
+                                      default=Config({'SchedService': {}}),
+                                      keep_section=True)
+    obj = SchedService.__new__(SchedService)   # 只借 get_config（沿探針形制）
+    pc = obj.get_config(file_name='plugin.toml', ext_config=ext)
+
+    svc = _svc(pc)                             # pc 已是 Config，helper 直接使用
+    svc._load_config()
+    kwargs = svc._scheduler.calls[0]
+
+    # floor 只補缺鍵：app 明示 coalesce=false／max_instances=3 保留；缺的 misfire_grace_time 補 300
+    assert kwargs['job_defaults'] == {
+        'misfire_grace_time': 300, 'coalesce': False, 'max_instances': 3}
+    # processpool 丟棄（SCH-08），僅留 threadpool default；app 明示 max_workers=20 保留
+    assert kwargs['executors'] == {'default': {'type': 'threadpool', 'max_workers': 20}}
+    assert kwargs['timezone'] == 'Asia/Taipei'
+    assert 'BACKGROUND_TASK_LOADING' not in kwargs   # 非 APScheduler 鍵不進 configure（SCH-124）
 
 
 def test_effective_config_drops_processpool_and_warns():

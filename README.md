@@ -24,8 +24,12 @@
 
 ### Misfire 處理
 
-- misfire_grace_time=300：重啟/暫停後 5 分鐘內的遲到任務仍補跑（APScheduler 未設時的裸預設僅 1 秒）
-- 超過則跳過並記錄警告
+有效排程設定＝套件預設 ⊕ app 覆寫（逐鍵深合併），**以啟動日誌為準**：`_load_config` 啟動時以 info 印出有效 `job_defaults`／`executors`／`timezone`。
+
+- 套件 floor（只補缺鍵，app 明示值保留）：`misfire_grace_time=300`、`coalesce=true`、`max_instances=1`
+- `misfire_grace_time=300`：重啟/暫停後 5 分鐘內的遲到任務仍補跑（APScheduler 未設時的裸預設僅 1 秒）；超過則跳過並記錄警告
+- app 段只留想覆寫的鍵即可，其餘由 floor 補齊；非 APScheduler 鍵（如 `RUN_RECORD`、`ALERT_CHANNEL`）不會傳給 `scheduler.configure`
+- `misfire_grace_time < 60` 或設定含 processpool executor（必被丟棄，任務 func 是綁定方法無法 pickle）時，啟動日誌另記 warning
 - 非冪等任務須自行保證補跑安全（既有 finfetch 任務皆 upsert 語意）
 
 ## 啟動方式

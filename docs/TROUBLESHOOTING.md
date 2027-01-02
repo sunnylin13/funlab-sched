@@ -124,17 +124,21 @@ plan_schedule() 排程沒照預期生效
 
 ## 問題 5：同一任務同時跑好幾個／上一次沒跑完又開始
 
-- `job_defaults.max_instances`（`[SchedService]`，現值 3）允許同任務併發。業務任務應為 1，
-  併發需求放個別 `[TaskName] max_instances`。詳見 IMPROVEMENT_PLAN SCH-09。
+- 有效 `job_defaults.max_instances`＝套件預設 ⊕ app 覆寫（floor=1，只補缺鍵；app `[SchedService]`
+  明示值保留），**以啟動日誌為準**（`_load_config` info 印出有效設定）。業務任務預設為 1，
+  併發需求放個別 `[TaskName] max_instances`。詳見 IMPROVEMENT_PLAN SCH-09/SCH-101。
 - 手動重複提交已被 `_M` job 去重擋住；auto×auto 由 max_instances 管。
 - 日誌訊號：`maximum number of running instances reached` = 被擋（這是 max_instances=1 時 Expected 的跳過）。
 
 ## 問題 6：重啟後任務「遲到沒補跑」或「補跑重複」
 
-- `[SchedService] job_defaults` 現況未設 `misfire_grace_time` → APScheduler 預設 **1 秒**：
-  遲到超過 1s 就整次丟棄（UI 可能出現 `Missed at:...`）。要「5 分鐘內補跑」要明示
-  `misfire_grace_time = 300`；搭配 `coalesce = true` 才是「積壓只補一次」。
-  詳見 IMPROVEMENT_PLAN SCH-08/09。
+- 有效 `misfire_grace_time`／`coalesce`＝套件 floor（300／true）⊕ app `[SchedService] job_defaults`
+  覆寫，floor 只補缺鍵、app 明示值保留，**以啟動日誌為準**。APScheduler 裸預設僅 **1 秒**：
+  app 段若明示低值（如 `misfire_grace_time = 30`）會被保留，但啟動日誌記 warning（<60）。
+  「5 分鐘內補跑＋積壓只補一次」＝ `misfire_grace_time = 300` ＋ `coalesce = true`（floor 已預設補齊，
+  app 段省略即可）。詳見 IMPROVEMENT_PLAN SCH-08/09/101。
+- executors：任務 func 是綁定方法（持 scheduler 引用），processpool pickle 必失敗——有效設定會自動
+ 丟棄 processpool executor 並記 warning，僅保留 threadpool（SCH-08）。
 - 執行時間偏移一小時/八小時 → `timezone` 未設成 `Asia/Taipei`（本專案所有環境都該顯式設定）。
 
 ## 問題 7：環境混亂（裝了幾次都一樣）
